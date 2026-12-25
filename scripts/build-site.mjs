@@ -24,7 +24,7 @@ const MAX_DESCRIPTION = 155;
 const MERCHANT_PAGE_LIMIT = 1500; // phase 1: publish at most about this many merchant pages
 const SIMILAR = 6; // "similar shops nearby" on a merchant page
 const SLUGS_FILE = "data/slugs.json"; // merchant id -> slug, committed so URLs never change
-const GUIDE_CHECKED = "2026-11-07"; // update when re-checking the guide against paykoko.com
+const GUIDE_CHECKED = "2026-12-25"; // update when re-checking the guide against paykoko.com
 
 const OFFICIAL_SITE = "https://www.paykoko.com/";
 const APP_STORE = "https://apps.apple.com/lk/app/koko-buy-now-pay-later/id1568237541";
@@ -1009,7 +1009,7 @@ function guidePage() {
   <p>Koko's terms require you to be at least 18 years old. See <a href="${OFFICIAL_SITE}terms" rel="noopener">the full terms</a> for the other requirements.</p>
 
   <h2 id="merchants">How can a shop start accepting Koko?</h2>
-  <p>This directory only lists shops that already accept Koko and can't sign up merchants. If you run a business, contact Koko through <a href="${OFFICIAL_SITE}" rel="noopener">its website</a>.</p>
+  <p>This directory only lists shops that already accept Koko and can't sign up merchants. If you run a business, start from <a href="${OFFICIAL_SITE}business" rel="noopener">Koko's page for merchants</a>. Koko says merchants receive their payment within 15 days or less.</p>
 
   <h2 id="contact">How do I contact Koko?</h2>
   <p>This directory isn't run by Koko and can't help with your account, payments or limits. For support, use the help options in the Koko app or go to <a href="${OFFICIAL_SITE}" rel="noopener">Koko's website</a>.</p>

@@ -28,12 +28,14 @@ Data flows one way: Strapi CMS (`cms.paykoko.com`) → `scripts/fetch-merchants.
 
 - **`.github/workflows/refresh.yml`** runs both scripts monthly or on manual dispatch, using the `KOKO_TOKEN` secret, and commits the result as `merchant-bot` if it changed.
 - **`scripts/fetch-merchants.mjs`** pages through the API, and `normalize()` maps raw CMS fields to the shape the frontend reads. It exits without writing if it gets under 95% of the API's reported total or under 80% of the previous count.
-- **`scripts/build-site.mjs`** generates what search engines read: `stores/<slug>/` (curated `TAGS` map), `locations/<slug>/` (branches with at least `MIN_MERCHANTS` merchants), `how-koko-works/`, `sitemap.xml`, and the `<!-- seo:NAME:start/end -->` regions of `index.html`. `BASE_URL` sets the canonical domain.
+- **`scripts/build-site.mjs`** generates what search engines read: `stores/<slug>/` (curated `TAGS` map), `locations/<slug>/` (towns, malls and town × category pages with at least `MIN_MERCHANTS` merchants), `merchant/<slug>/` (merchants that pass the quality gate, up to `MERCHANT_PAGE_LIMIT`), `how-koko-works/`, the sitemaps, and the `<!-- seo:NAME:start/end -->` regions of `index.html`. `BASE_URL` sets the canonical domain.
+- **Sitemaps:** `sitemap.xml` is an index that points to `sitemap-hubs.xml` (home, guide, store and location pages) and `sitemap-merchants.xml` (merchant pages). This is the URL submitted in Search Console, so keep the name.
 - **`index.html`** is the search app, with its JS inline and CSS in `assets/site.css`. It loads the whole JSON once, then filters and sorts in memory (`apply()`) and renders 48 cards at a time (`more()`), replacing the pre-rendered cards.
 
 ## Things to know when changing code
 
-- **Don't hand-edit generated output.** `stores/`, `locations/`, `how-koko-works/` and `sitemap.xml` are wiped and rewritten on each build, and so is anything between `seo:` markers in `index.html`. Edit `scripts/build-site.mjs` instead.
+- **Don't hand-edit generated output.** `stores/`, `locations/`, `merchant/`, `how-koko-works/` and the three sitemap files are wiped and rewritten on each build, and so is anything between `seo:` markers in `index.html`. Edit `scripts/build-site.mjs` instead.
+- **Merchant URLs must not change.** `data/slugs.json` maps each merchant id to its slug. The build appends new entries and never renames or prunes old ones, so commit it with the pages, and don't edit or regenerate it. The refresh workflow's `git add` line has to list every generated path (including `merchant` and the sitemaps), or the monthly refresh will leave them stale.
 - **Don't hand-edit `data/merchants.json`.** It is generated, and it is a single ~3.9 MB line, so sample it (for example `head -c 800`) rather than reading it whole.
 - **The frontend depends on the `normalize()` output.** Renaming or adding a field means changing both files. The change only reaches the data after the script is re-run.
 - **Search matches a precomputed field.** `m.search` (name, keywords, tags) is built in the script, not the browser, so changing what is searchable also requires a data refresh.
