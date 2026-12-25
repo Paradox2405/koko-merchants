@@ -42,8 +42,10 @@ The site is static, with no server. A GitHub Actions workflow fetches the mercha
 ├─ index.html                      # the search app (build fills its seo: regions)
 ├─ assets/site.css                 # styles shared by all pages
 ├─ data/merchants.json             # generated data, do not edit by hand
-├─ stores/, locations/             # generated product and city pages
-├─ how-koko-works/, sitemap.xml    # generated guide and sitemap
+├─ data/slugs.json                 # merchant id -> page slug; the build appends, never remove entries
+├─ stores/, locations/             # generated product, city, mall and city x category pages
+├─ merchant/                       # generated merchant pages
+├─ how-koko-works/, sitemap*.xml   # generated guide; sitemap.xml indexes the hub and merchant sitemaps
 ├─ scripts/fetch-merchants.mjs     # fetch and clean script
 ├─ scripts/build-site.mjs          # page generator
 └─ .github/workflows/refresh.yml   # monthly + manual refresh

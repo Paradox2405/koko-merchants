@@ -21,5 +21,5 @@ jobs:
         run: |
           git config user.name "merchant-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add data/merchants.json index.html sitemap.xml stores locations how-koko-works
+          git add data/merchants.json data/slugs.json index.html sitemap.xml sitemap-hubs.xml sitemap-merchants.xml stores locations merchant how-koko-works
           git diff --cached --quiet || (git commit -m "Refresh merchants $(date -u +%F)" && git push)
