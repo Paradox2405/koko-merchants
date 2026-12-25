@@ -1,7 +1,8 @@
 // Generates the crawlable pages from data/merchants.json. No dependencies, no token.
 // Usage (from the repo root): node scripts/build-site.mjs
 //
-// Writes:  stores/<slug>/, locations/<slug>/, how-koko-works/, sitemap.xml
+// Writes:  stores/<slug>/, locations/<city>/ (plus <city>/<category>/ and <city>/<mall>/),
+//          how-koko-works/, sitemap.xml
 // Updates: the <!-- seo:NAME:start/end --> regions of index.html
 //
 // Output depends only on the data file (dates come from its generatedAt, never
@@ -14,6 +15,11 @@ const MIN_MERCHANTS = 15; // hubs below this are too thin to publish
 const MAX_LIST = 100; // merchants listed on one hub
 const HOME_CARDS = 48; // matches PAGE in index.html
 const MAX_OUTLETS = 3; // outlets shown per merchant on a city hub
+const GROUP_MIN = 5; // a city page shows a "by type" group from this many merchants
+const MAX_GROUPS = 8; // groups shown on a city page
+const GROUP_NAMES = 5; // merchants named in each group
+const MAX_TITLE = 60; // longer titles are cut in search results
+const MAX_DESCRIPTION = 155;
 const GUIDE_CHECKED = "2026-11-07"; // update when re-checking the guide against paykoko.com
 
 const OFFICIAL_SITE = "https://www.paykoko.com/";
@@ -49,6 +55,11 @@ const TAGS = {
   pets: ["pets", "Pet Stores"],
 };
 
+// Towns shown in a city's "Near ..." section, whether or not they have a page yet.
+const NEARBY = {
+  kandy: ["peradeniya", "katugastota", "pilimathalawa", "digana", "akurana", "kundasale", "kadugannawa", "gampola"],
+};
+
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const safeUrl = (u) => (/^https?:\/\//i.test(u || "") ? u : null);
 const hue = (s) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
@@ -60,6 +71,10 @@ const byName = (a, b) => a.name.localeCompare(b.name);
 const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const chans = (m) => [m.offline && "In-store", m.online && "Online", m.social && "Social"].filter(Boolean);
 const extLink = (href, text) => `<a href="${esc(href)}" target="_blank" rel="nofollow noopener">${esc(text)}</a>`;
+const clip = (s, max) => (s.length <= max ? s : `${s.slice(0, max - 1).replace(/[\s,–-]+\S*$/, "")}…`);
+// The first option that fits, else the last one cut at a word boundary.
+const fit = (options, max = MAX_TITLE) => options.find((o) => o.length <= max) ?? clip(options.at(-1), max);
+const prefixFor = (path) => "../".repeat(path.split("/").filter(Boolean).length);
 
 const data = JSON.parse(await readFile("data/merchants.json", "utf8"));
 const ALL = data.merchants || [];
@@ -76,9 +91,101 @@ const score = (m) => (isActive(m) ? 4 : 0) + (hasSite(m) ? 2 : 0) + (m.locations
 const listable = (m) => !/^[\d\s+()-]+$/.test(m.name) && !/^Merchant \d+$/.test(m.name); // skip names that are just phone numbers or ids
 const ranked = (ms) => ms.filter(listable).sort((a, b) => score(b) - score(a) || byName(a, b));
 
-// ---------- hubs ----------
-const branchKey = (s) => (s || "").trim().toLowerCase().replace(/\s+/g, " ");
+// ---------- places ----------
+// Every outlet is resolved to one place key. The CMS `branch` field is used when it is set,
+// after tidying spellings; outlets without a branch fall back to a known mall, then to a
+// curated town named in the address.
+const BRANCH_ALIASES = {
+  kcc: "kandy", "kandy city centre": "kandy", "kandy city center": "kandy", "cross st - kandy": "kandy",
+  katugasthota: "katugastota", keleniya: "kelaniya",
+  ogf: "colombo", "one galle face": "colombo", hcm: "colombo", "havelock city": "colombo", "havelock city mall": "colombo",
+  ccc: "colombo", "colombo city centre": "colombo", "cinnamon grand colombo": "colombo",
+};
 
+function placeKey(branch) {
+  const k = (branch || "").trim().toLowerCase().replace(/\s+/g, " ").replace(/[\s.,]+$/, "");
+  // "Colombo 3", "Colombo-06", "Colombo12" and postcodes such as "Colombo 00300" are one area each.
+  const area = k.match(/^colombo\s*-?\s*0*(\d{1,2}?)(?:00)?$/);
+  if (area && +area[1] >= 1 && +area[1] <= 15) return `colombo ${area[1].padStart(2, "0")}`;
+  const bare = k.replace(/,?\s*\d{5}$/, "").trim(); // "Gampola, 20500", "Moratuwa 10400"
+  return BRANCH_ALIASES[bare] ?? bare;
+}
+const cleanBranch = (b) => (b || "").trim().replace(/\s+/g, " ").replace(/[\s.,]+$/, "").replace(/,?\s*\d{5}$/, "").trim();
+
+// Shopping malls that get their own page once MIN_MERCHANTS merchants have an outlet there.
+// Matched on the outlet's address and name (not the branch, which some records use loosely).
+const MALLS = [
+  { name: "Kandy City Centre", short: "KCC", city: "kandy", re: /kandy\s*city\s*cent(?:re|er)|\bkcc\b/i },
+  { name: "One Galle Face", short: "OGF", city: "colombo", re: /one\s*galle\s*face|\bogf\b/i },
+  { name: "Liberty Plaza", city: "colombo", re: /liberty\s*plaza/i },
+  { name: "Majestic City", city: "colombo", re: /majestic\s*city/i },
+  { name: "Colombo City Centre", short: "CCC", city: "colombo", re: /colombo\s*city\s*cent(?:re|er)|\bccc\b/i },
+  { name: "Unity Plaza", city: "colombo", re: /unity\s*plaza/i },
+  { name: "Havelock City Mall", city: "colombo", re: /havelock\s*city|\bhcm\b/i },
+  { name: "Marino Mall", city: "colombo", re: /marino\s*mall/i },
+  { name: "Crescat Boulevard", city: "colombo", re: /crescat/i },
+];
+const mallText = (l) => `${l.address || ""} ${l.outlet || ""}`;
+
+// Towns that often appear only in the address. Road names are removed first, because
+// "Peradeniya Rd, Kandy" is in Kandy and "Kandy Rd, Kadawatha" is in Kadawatha.
+const ADDRESS_TOWNS = {
+  kandy: ["Kandy", /\bkandy\b/],
+  peradeniya: ["Peradeniya", /\bperadeniya\b/],
+  katugastota: ["Katugastota", /\bkatugast?h?ota\b/],
+  pilimathalawa: ["Pilimathalawa", /\bpilimatha?lawa\b/],
+  digana: ["Digana", /\bdigana\b/],
+  akurana: ["Akurana", /\bakurana\b/],
+  kundasale: ["Kundasale", /\bkundasale\b/],
+  kadugannawa: ["Kadugannawa", /\bkadugannawa\b/],
+  gampola: ["Gampola", /\bgampola\b/],
+};
+const ROADS = /\b[a-z]+(?:\s*-\s*[a-z]+)?\s+(?:rd|road|mawatha)\b/gi;
+function townFromAddress(address) {
+  const text = (address || "").toLowerCase().replace(ROADS, " ");
+  let best = "", at = -1;
+  for (const [key, [, re]] of Object.entries(ADDRESS_TOWNS)) {
+    for (const hit of text.matchAll(new RegExp(re.source, "g"))) if (hit.index > at) { at = hit.index; best = key; }
+  }
+  return best; // the last town named, since addresses end with the town
+}
+
+const PLACE = new Map(); // outlet -> place key
+for (const m of ALL) {
+  for (const l of m.locations) {
+    let key = placeKey(l.branch);
+    if (!key) key = MALLS.find((x) => x.re.test(mallText(l)))?.city || townFromAddress(l.address);
+    PLACE.set(l, key);
+  }
+}
+// The "Colombo" hub also covers the numbered areas, matching what ?loc=Colombo returns in the app.
+const inPlace = (key, l) => (key === "colombo" ? /^colombo( \d\d)?$/.test(PLACE.get(l)) : PLACE.get(l) === key);
+const isColomboArea = (key) => /^colombo \d\d$/.test(key);
+
+// The outlets of `m` that pass `test`, without the repeats the CMS has for some outlets.
+function outletsWhere(m, test) {
+  const seen = new Set();
+  return m.locations.filter((l) => {
+    if (!test(l)) return false;
+    const id = (l.address || l.outlet || l.branch || "").toLowerCase().replace(/\s+/g, " ").trim();
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+// A hub that lists outlets in one place: its members, and each member's outlets there.
+function placeHub(hub, pool, test) {
+  hub.outlets = new Map();
+  for (const m of pool) {
+    const here = outletsWhere(m, test);
+    if (here.length) hub.outlets.set(m, here);
+  }
+  hub.members = [...hub.outlets.keys()];
+  return hub;
+}
+
+// ---------- hubs ----------
 // Store types people search for (Keyword Planner, Nov 2026: "koko payment tyre shop" gets
 // 100-1K searches a month) that have no tag. Matched on whole words in the name and
 // keywords, so keep the patterns tight: "mart" alone would catch "Shoe Mart".
@@ -104,31 +211,75 @@ const tagHubs = [
 ]
   .filter((h) => h.members.length >= MIN_MERCHANTS)
   .sort((a, b) => b.members.length - a.members.length);
+for (const h of tagHubs) h.set = new Set(h.members);
 
-const cities = new Map(); // branch key -> { members: Set, names: { spelling: count } }
-for (const m of ALL) {
-  for (const l of m.locations) {
-    const key = branchKey(l.branch);
-    if (!key) continue;
-    const c = cities.get(key) || { members: new Set(), names: {} };
-    c.members.add(m);
-    c.names[l.branch.trim()] = (c.names[l.branch.trim()] || 0) + 1;
-    cities.set(key, c);
-  }
+const spellings = new Map(); // place key -> { spelling: count }
+for (const [l, key] of PLACE) {
+  const name = key && (ADDRESS_TOWNS[key]?.[0] || cleanBranch(l.branch));
+  if (!name) continue;
+  const s = spellings.get(key) || {};
+  s[name] = (s[name] || 0) + 1;
+  spellings.set(key, s);
 }
-// The "Colombo" hub also covers the numbered areas, matching what ?loc=Colombo returns in the app.
-const matchesCity = (key, branch) => (key === "colombo" ? /^colombo( \d+)?$/.test(branchKey(branch)) : branchKey(branch) === key);
-const cityHubs = [...cities.entries()]
-  .map(([key, c]) => {
-    const name = Object.entries(c.names).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
-    const members = key === "colombo" ? ALL.filter((m) => m.locations.some((l) => matchesCity(key, l.branch))) : [...c.members];
-    return { kind: "city", key, name, slug: slugify(key), path: `locations/${slugify(key)}/`, filter: `?loc=${encodeURIComponent(name)}`, members };
+const placeName = (key) => ADDRESS_TOWNS[key]?.[0] || Object.entries(spellings.get(key) || { [key]: 1 }).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+const cityHubs = [...spellings.keys()]
+  .map((key) => {
+    const name = placeName(key);
+    return placeHub({ kind: "city", key, name, slug: slugify(key), path: `locations/${slugify(key)}/`, filter: `?loc=${encodeURIComponent(name)}` }, ALL, (l) => inPlace(key, l));
   })
   .filter((h) => h.members.length >= MIN_MERCHANTS && h.slug)
   .sort((a, b) => b.members.length - a.members.length || a.name.localeCompare(b.name));
+const cityByKey = new Map(cityHubs.map((h) => [h.key, h]));
 
-for (const h of [...tagHubs, ...cityHubs]) h.set = new Set(h.members);
-const hubText = (h) => (h.kind === "tag" ? h.label : `Koko shops in ${h.name}`);
+// Mall pages, under their city: /locations/kandy/kandy-city-centre/.
+const mallHubs = MALLS.map((mall) => {
+  const city = cityByKey.get(mall.city);
+  if (!city) return null;
+  const slug = slugify(mall.name);
+  const display = mall.short ? `${mall.name} (${mall.short})` : mall.name;
+  return placeHub({ kind: "mall", mall, city, slug, name: mall.name, display, path: `${city.path}${slug}/`, filter: city.filter },
+    city.members, (l) => mall.re.test(mallText(l)) && inPlace(mall.city, l));
+}).filter((h) => h && h.members.length >= MIN_MERCHANTS)
+  .sort((a, b) => b.members.length - a.members.length || a.name.localeCompare(b.name));
+
+// City x category pages: /locations/kandy/electronics/. Only for towns and cities (the
+// numbered Colombo areas are covered by the Colombo pages), only at MIN_MERCHANTS or more,
+// and never for lists that mostly repeat the city page or a bigger list in the same city:
+// - "for-women" and "for-men" are audiences that re-slice clothing, so they're left out;
+// - any other list whose Jaccard overlap with the city's own list or a bigger kept list is
+//   NEAR_DUPLICATE or more (Kandy appliances: 0.66 with electronics; Horana electronics: 0.69
+//   with all of Horana).
+const AUDIENCE_TAGS = new Set(["women", "men"]);
+const NEAR_DUPLICATE = 0.5;
+const overlap = (a, b) => { const sb = new Set(b); const both = a.filter((m) => sb.has(m)).length; return both / (a.length + b.length - both); };
+const cityCatLog = [];
+const cityCatHubs = [];
+for (const city of cityHubs.filter((h) => !isColomboArea(h.key))) {
+  const candidates = tagHubs
+    .filter((t) => !AUDIENCE_TAGS.has(t.tag))
+    .map((t) => ({ t, members: city.members.filter((m) => t.set.has(m)) }))
+    .filter((c) => c.members.length >= MIN_MERCHANTS)
+    .sort((a, b) => b.members.length - a.members.length || a.t.label.localeCompare(b.t.label));
+  const kept = [{ t: { slug: `all of ${city.name}` }, members: city.members }];
+  for (const c of candidates) {
+    const worst = kept.map((k) => ({ k, j: overlap(c.members, k.members) })).sort((a, b) => b.j - a.j)[0];
+    const skip = worst.j >= NEAR_DUPLICATE;
+    cityCatLog.push(`${city.name} x ${c.t.slug}: ${c.members.length} (max overlap ${worst.j.toFixed(2)} with ${worst.k.t.slug})${skip ? " -> skipped" : ""}`);
+    if (skip) continue;
+    kept.push(c);
+    const hub = { kind: "citycat", city, cat: c.t, slug: c.t.slug, label: c.t.label, name: `${c.t.label} in ${city.name}`, path: `${city.path}${c.t.slug}/`, filter: `${c.t.filter}&loc=${encodeURIComponent(city.name)}` };
+    hub.outlets = new Map(c.members.map((m) => [m, city.outlets.get(m)]));
+    hub.members = c.members;
+    cityCatHubs.push(hub);
+  }
+}
+
+for (const h of [...cityHubs, ...mallHubs, ...cityCatHubs]) h.set = new Set(h.members);
+const hubText = (h) => ({ tag: h.label, city: `Koko shops in ${h.name}`, mall: h.display, citycat: h.name })[h.kind];
+const cityCatsOf = (city) => cityCatHubs.filter((h) => h.city === city);
+const mallsOf = (city) => mallHubs.filter((h) => h.city === city);
+// The city x category page for a city, falling back to Colombo's for the numbered areas.
+const cityCatFor = (city, tagHub) => cityCatHubs.find((h) => h.cat === tagHub && (h.city === city || (isColomboArea(city.key) && h.city.key === "colombo")));
 
 // The pages and wording that already earn clicks in Search Console (Dec 2026), linked high
 // on the home page and in every footer. Entries whose page isn't built are skipped.
@@ -172,13 +323,12 @@ function headMeta({ title, description, path, prefix = "", type = "website" }) {
 <meta name="twitter:card" content="summary">`;
 }
 
-const breadcrumbs = (name, path) => jsonLd({
+const HOME_CRUMB = "Koko shops in Sri Lanka";
+// crumbs: [[name, path], ...] after the home page, ending with the current page.
+const breadcrumbs = (crumbs) => jsonLd({
   "@context": "https://schema.org",
   "@type": "BreadcrumbList",
-  itemListElement: [
-    { "@type": "ListItem", position: 1, name: "Koko shops in Sri Lanka", item: `${BASE_URL}/` },
-    { "@type": "ListItem", position: 2, name, item: `${BASE_URL}/${path}` },
-  ],
+  itemListElement: [[HOME_CRUMB, ""], ...crumbs].map(([name, path], i) => ({ "@type": "ListItem", position: i + 1, name, item: `${BASE_URL}/${path}` })),
 });
 
 const DISCLAIMER = "Unofficial directory, not affiliated with Koko or any merchant. Discounts and locations change often, so confirm with the merchant or the Koko app before you buy.";
@@ -195,8 +345,12 @@ function footerNav(prefix) {
   </nav>`;
 }
 
-function page({ title, description, path, crumb, body }) {
-  const prefix = "../".repeat(path.split("/").filter(Boolean).length);
+const lengthWarnings = [];
+function page({ title, description, path, crumbs, body }) {
+  if (title.length > MAX_TITLE) lengthWarnings.push(`title ${title.length} chars on /${path}: ${title}`);
+  if (description.length > MAX_DESCRIPTION) lengthWarnings.push(`description ${description.length} chars on /${path}`);
+  const prefix = prefixFor(path);
+  const trail = crumbs.map(([name, p], i) => (i < crumbs.length - 1 ? `<a href="${prefix}${p}">${esc(name)}</a>` : esc(name)));
   return `<!doctype html>
 <html lang="en" data-theme="light">
 <head>
@@ -205,11 +359,11 @@ function page({ title, description, path, crumb, body }) {
 ${headMeta({ title, description, path, prefix })}
 <link rel="stylesheet" href="${prefix}assets/site.css">
 <script>try{if(localStorage.getItem("theme")==="dark")document.documentElement.dataset.theme="dark"}catch{}</script>
-${breadcrumbs(crumb, path)}
+${breadcrumbs(crumbs)}
 </head>
 <body>
 <div class="wrap prose">
-  <nav class="crumbs" aria-label="Breadcrumb"><a href="${prefix}">Koko shops in Sri Lanka</a> <span aria-hidden="true">›</span> ${esc(crumb)}</nav>
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="${prefix}">${HOME_CRUMB}</a> <span aria-hidden="true">›</span> ${trail.join(' <span aria-hidden="true">›</span> ')}</nav>
   <main>
 ${body}
   </main>
@@ -224,6 +378,8 @@ ${body}
 }
 
 // ---------- hub pages ----------
+const merchantName = (m) => esc(m.name);
+
 function merchantRow(m, hub) {
   const badge = isActive(m)
     ? ` <span class="badge">${esc(m.discount)}${m.end ? ` until ${esc(fmtDate(m.end))}` : ""}</span>`
@@ -231,15 +387,8 @@ function merchantRow(m, hub) {
   const site = safeUrl(m.siteUrl);
   const tags = m.tags.filter((t) => TAGS[t]).slice(0, 4).map((t) => `<span class="chip">${esc(t === "kokofood" ? "food" : t)}</span>`).join("");
   let outlets = "";
-  if (hub.kind === "city") {
-    const seen = new Set();
-    const here = m.locations.filter((l) => {
-      if (!matchesCity(hub.key, l.branch)) return false;
-      const addr = (l.address || l.outlet || l.branch).toLowerCase();
-      if (seen.has(addr)) return false; // the CMS repeats some outlets
-      seen.add(addr);
-      return true;
-    });
+  const here = hub.outlets?.get(m);
+  if (here) {
     const items = here.slice(0, MAX_OUTLETS).map((l) => {
       const map = safeUrl(l.map);
       return `<li>${esc(l.address || l.outlet || l.branch)}${map ? ` ${extLink(map, "Map")}` : ""}</li>`;
@@ -248,58 +397,229 @@ function merchantRow(m, hub) {
     outlets = `<ul class="outlets">${items}${extra}</ul>`;
   }
   return `<li class="mcard">
-      <div class="top">${logoTile(m)}<div><strong>${esc(m.name)}</strong>${badge}</div></div>
+      <div class="top">${logoTile(m)}<div><strong>${merchantName(m)}</strong>${badge}</div></div>
       <div class="meta">${chans(m).join(" · ")}${site ? ` · ${extLink(site, "Website")}` : ""}</div>
       ${outlets}${tags ? `<div class="chips">${tags}</div>` : ""}
     </li>`;
 }
 
-function hubPage(hub) {
+const chipLinks = (prefix, items) => `<div class="hub-links">
+      ${items.map(([href, text, n]) => `<a class="chip-link" href="${prefix}${href}">${esc(text)}${n == null ? "" : ` <span>${num(n)}</span>`}</a>`).join("\n      ")}
+  </div>`;
+const memberList = (hub, list) => `<ul class="mlist">
+    ${list.map((m) => merchantRow(m, hub)).join("\n    ")}
+  </ul>`;
+const listHeading = (shown, n) => (shown < n ? `${num(shown)} of ${num(n)} merchants` : `All ${plural(n, "merchant")}`);
+const countsOf = (ms) => ({ online: ms.filter((m) => m.online).length, offline: ms.filter((m) => m.offline).length, social: ms.filter((m) => m.social).length, active: ms.filter(isActive).length });
+const updatedLine = (prefix, active) => `<p class="sub">Data updated ${esc(updated)}.${active ? ` ${plural(active, "listing")} had an active discount on that date.` : ""} Koko splits a purchase into 3 instalments: <a href="${prefix}how-koko-works/">see how it works</a>. Confirm with the merchant or the Koko app before you buy.</p>`;
+// The most common store types in a list, as tag hubs with their counts there.
+const topTypes = (ms, min = 1) => tagHubs
+  .filter((t) => !AUDIENCE_TAGS.has(t.tag))
+  .map((t) => ({ t, ms: ms.filter((m) => t.set.has(m)) }))
+  .filter((g) => g.ms.length >= min)
+  .sort((a, b) => b.ms.length - a.ms.length || a.t.label.localeCompare(b.t.label));
+
+function tagPage(hub) {
   const n = hub.members.length;
-  const online = hub.members.filter((m) => m.online).length;
-  const offline = hub.members.filter((m) => m.offline).length;
-  const social = hub.members.filter((m) => m.social).length;
-  const active = hub.members.filter(isActive).length;
+  const { online, offline, social, active } = countsOf(hub.members);
   const list = ranked(hub.members).slice(0, MAX_LIST);
-  const prefix = "../../";
-  const isTag = hub.kind === "tag";
-  const phrase = isTag ? hub.label.toLowerCase() : `shops in ${hub.name}`;
+  const prefix = prefixFor(hub.path);
+  const phrase = hub.label.toLowerCase();
 
   // Search Console and Keyword Planner show people search "koko payment ... shops" more than "koko pay".
-  const h1 = isTag ? `${hub.label} That Accept Koko Payment in Sri Lanka` : `Koko Payment Shops in ${hub.name}`;
-  const title = isTag ? `Koko Payment ${hub.label} in Sri Lanka (${num(n)})` : `${h1}: ${plural(n, "Store")} That Accept Koko Pay`;
-  const description = isTag
-    ? `${num(n)} ${phrase} in Sri Lanka that accept Koko payment: ${num(online)} online, ${num(offline)} in-store. Unofficial directory, updated ${updated}.`
-    : `Koko payment shops in ${hub.name}: ${plural(n, "merchant")} with outlets there that accept Koko Pay, with addresses and maps. Unofficial, updated ${updated}.`;
+  const h1 = `${hub.label} That Accept Koko Payment in Sri Lanka`;
+  const title = `Koko Payment ${hub.label} in Sri Lanka (${num(n)})`;
+  const description = `${num(n)} ${phrase} in Sri Lanka that accept Koko payment: ${num(online)} online, ${num(offline)} in-store. Unofficial directory, updated ${updated}.`;
 
   const relTags = related(hub, tagHubs, 6);
   const relCities = related(hub, cityHubs, 6);
-  const relLinks = (rel) => rel.map((r) => `<a class="chip-link" href="${prefix}${r.hub.path}">${esc(r.hub.kind === "tag" ? r.hub.label : r.hub.name)} <span>${num(r.n)}</span></a>`).join("\n      ");
-  const commonly = relTags.slice(0, 3).map((r) => r.hub.label.toLowerCase());
-
-  const intro = isTag
-    ? `The directory lists ${plural(n, "merchant")} under ${esc(phrase)} that accept Koko: ${num(online)} sell online, ${num(offline)} have in-store outlets and ${num(social)} sell through social media.${relCities.length ? ` Many have outlets in ${esc(relCities.slice(0, 3).map((r) => r.hub.name).join(", "))}.` : ""}`
-    : `${plural(n, "merchant")} that accept Koko list an outlet in ${esc(hub.name)}.${commonly.length ? ` The most common types here are ${esc(commonly.join(", ").replace(/, ([^,]*)$/, " and $1"))}.` : ""} Addresses and map links are shown below.`;
-  const discountLine = active ? ` ${plural(active, "listing")} had an active discount on that date.` : "";
+  const relLinks = (rel) => chipLinks(prefix, rel.map((r) => [r.hub.path, r.hub.kind === "tag" ? r.hub.label : r.hub.name, r.n]));
+  const intro = `The directory lists ${plural(n, "merchant")} under ${esc(phrase)} that accept Koko: ${num(online)} sell online, ${num(offline)} have in-store outlets and ${num(social)} sell through social media.${relCities.length ? ` Many have outlets in ${esc(relCities.slice(0, 3).map((r) => r.hub.name).join(", "))}.` : ""}`;
 
   const body = `  <h1>${esc(h1)}</h1>
   <p class="lede">${intro}</p>
-  <p class="sub">Data updated ${esc(updated)}.${discountLine} Koko splits a purchase into 3 instalments: <a href="${prefix}how-koko-works/">see how it works</a>. Confirm with the merchant or the Koko app before you buy.</p>
-  <p><a class="cta" href="${prefix}${hub.filter}">${hub.kind === "tag" && !hub.tag ? `Search the full directory for "${esc(decodeURIComponent(hub.filter.slice(3)))}"` : `Search and filter all ${esc(phrase)}`}</a></p>
-  <h2>${list.length < n ? `${num(list.length)} of ${num(n)} merchants` : `All ${plural(n, "merchant")}`}</h2>
-  <ul class="mlist">
-    ${list.map((m) => merchantRow(m, hub)).join("\n    ")}
-  </ul>
-  ${relTags.length ? `<h2>${isTag ? "Related store types" : `What you can buy in ${esc(hub.name)}`}</h2>
-  <div class="hub-links">
-      ${relLinks(relTags)}
-  </div>` : ""}
-  ${relCities.length ? `<h2>${isTag ? `Where to find ${esc(phrase)}` : "Nearby and related locations"}</h2>
-  <div class="hub-links">
-      ${relLinks(relCities)}
-  </div>` : ""}`;
+  ${updatedLine(prefix, active)}
+  <p><a class="cta" href="${prefix}${hub.filter}">${!hub.tag ? `Search the full directory for "${esc(decodeURIComponent(hub.filter.slice(3)))}"` : `Search and filter all ${esc(phrase)}`}</a></p>
+  <h2>${listHeading(list.length, n)}</h2>
+  ${memberList(hub, list)}
+  ${relTags.length ? `<h2>Related store types</h2>
+  ${relLinks(relTags)}` : ""}
+  ${relCities.length ? `<h2>Where to find ${esc(phrase)}</h2>
+  ${relLinks(relCities)}` : ""}`;
 
-  return page({ title, description, path: hub.path, crumb: isTag ? hub.label : hub.name, body });
+  return page({ title, description, path: hub.path, crumbs: [[hub.label, hub.path]], body });
+}
+
+// "Level 3, unit 68" from "No L3-68, Kandy City Centre", "1st floor" from "1st Floro, KCC Mall".
+const UNIT = /\b(?:L(?:evel)?\s*\/?\s*-?\s*\d{1,2}(?:\s*[-–,]\s*(?:No:?\s*)?\d{1,3}[A-Z]?)?|(?:lower ground|upper ground|ground|first|second|third|fourth|\d(?:st|nd|rd|th))\s+flo\w*)/i;
+function unitOf(l) {
+  const hit = mallText(l).match(UNIT);
+  if (!hit) return { text: "", level: 99 };
+  const lv = hit[0].match(/^L(?:evel)?\s*\/?\s*-?\s*(\d{1,2})(?:\s*[-–,]\s*(?:No:?\s*)?(\d{1,3}[A-Z]?))?$/i);
+  if (lv) return { text: `Level ${+lv[1]}${lv[2] ? `, unit ${lv[2]}` : ""}`, level: +lv[1] };
+  const words = { ground: 0, "lower ground": 0, "upper ground": 0, first: 1, second: 2, third: 3, fourth: 4 };
+  const floor = hit[0].toLowerCase().replace(/\s+flo\w*$/, "");
+  const level = words[floor] ?? (parseInt(floor, 10) || 99);
+  return { text: `${floor.charAt(0).toUpperCase()}${floor.slice(1)} floor`, level };
+}
+
+// A compact list of the outlets in a mall: name, unit or floor, map link.
+function mallOutletList(hub) {
+  const rows = [];
+  for (const [m, outlets] of hub.outlets) for (const l of outlets) rows.push({ m, l, unit: unitOf(l) });
+  rows.sort((a, b) => a.unit.level - b.unit.level || byName(a.m, b.m) || a.unit.text.localeCompare(b.unit.text));
+  return `<ul class="outlet-list">
+    ${rows.map(({ m, l, unit }) => {
+      const map = safeUrl(l.map);
+      return `<li><strong>${merchantName(m)}</strong>${unit.text ? ` <span class="unit">${esc(unit.text)}</span>` : ""}${map ? ` ${extLink(map, "Map")}` : ""}</li>`;
+    }).join("\n    ")}
+  </ul>`;
+}
+
+function cityPage(hub) {
+  const n = hub.members.length;
+  const { online, active } = countsOf(hub.members);
+  const list = ranked(hub.members).slice(0, MAX_LIST);
+  const prefix = prefixFor(hub.path);
+  const malls = mallsOf(hub);
+  const types = topTypes(hub.members, GROUP_MIN);
+
+  // Search Console: "kandy koko payment", "koko kandy", "does kandy have koko payment".
+  const h1 = `Koko Payment Shops in ${hub.name}`;
+  const title = fit([`Koko Payment Shops in ${hub.name} (${num(n)}) – Koko Pay Stores`, `Koko Payment Shops in ${hub.name} (${num(n)})`, `Koko Shops in ${hub.name} (${num(n)})`]);
+  const description = fit([
+    `Koko payment shops in ${hub.name}: ${plural(n, "merchant")} with outlets there that accept Koko Pay, with addresses and maps. Unofficial, updated ${updated}.`,
+    `${plural(n, "shop")} in ${hub.name} that accept Koko Pay, with addresses and maps. Unofficial, updated ${updated}.`,
+  ], MAX_DESCRIPTION);
+
+  const inMalls = malls.slice(0, 2).map((x) => `${num(x.members.length)} in ${x.display}`);
+  const commonly = types.slice(0, 3).map((g) => g.t.label.toLowerCase());
+  const intro = `Yes — ${plural(n, "shop")} in ${esc(hub.name)} accept Koko${inMalls.length ? `, including ${esc(listPhrase(inMalls))}` : ""}.${commonly.length ? ` The most common types are ${esc(listPhrase(commonly))}.` : ""} ${num(online)} of them also sell online. Addresses and map links are below.`;
+
+  const groups = types.slice(0, MAX_GROUPS).map(({ t, ms }) => {
+    const sub = cityCatFor(hub, t);
+    const names = ranked(ms).slice(0, GROUP_NAMES).map(merchantName);
+    const more = sub
+      ? `<a href="${prefix}${sub.path}">See all ${sub.city === hub ? num(ms.length) : num(sub.members.length)} ${esc(t.label.toLowerCase())} in ${esc(sub.city.name)}</a>`
+      : `<a href="${prefix}${t.path}">${esc(t.label)} across Sri Lanka</a>`;
+    return `<section class="group">
+    <h3>${esc(t.label)} in ${esc(hub.name)} <span>${num(ms.length)}</span></h3>
+    <p>${listPhrase(names)}${ms.length > names.length ? " and more" : ""}. ${more}</p>
+  </section>`;
+  });
+
+  let mallSection = "";
+  if (malls.length === 1) {
+    const [mall] = malls;
+    mallSection = `<h2 id="${mall.slug}">${esc(mall.display)}</h2>
+  <p>${plural(mall.members.length, "shop")} in ${esc(mall.name)} accept Koko. <a href="${prefix}${mall.path}">${esc(mall.name)} directory: shops by floor, with map links</a>.</p>
+  ${mallOutletList(mall)}`;
+  } else if (malls.length) {
+    mallSection = `<h2>Shopping malls in ${esc(hub.name)}</h2>
+  ${chipLinks(prefix, malls.map((x) => [x.path, x.display, x.members.length]))}`;
+  }
+
+  let nearSection = "";
+  const near = (NEARBY[hub.key] || []).map((key) => {
+    const town = cityByKey.get(key) || placeHub({ name: placeName(key) }, ALL, (l) => PLACE.get(l) === key);
+    return { key, town, page: cityByKey.get(key) };
+  }).filter((x) => x.town.members.length);
+  if (near.length) {
+    nearSection = `<h2>Near ${esc(hub.name)}</h2>
+  <ul class="near">
+    ${near.map(({ town, page: p }) => p
+      ? `<li><a href="${prefix}${p.path}">Koko shops in ${esc(town.name)}</a> (${plural(town.members.length, "shop")})</li>`
+      : `<li><strong>${esc(town.name)}</strong> (${plural(town.members.length, "shop")}): ${listPhrase(ranked(town.members).map(merchantName))}</li>`).join("\n    ")}
+  </ul>`;
+  }
+
+  const subPages = cityCatsOf(hub);
+  const relCities = related(hub, cityHubs, 6);
+  const body = `  <h1>${esc(h1)}</h1>
+  <p class="lede">${intro}</p>
+  ${updatedLine(prefix, active)}
+  <p><a class="cta" href="${prefix}${hub.filter}">Search and filter all shops in ${esc(hub.name)}</a></p>
+  ${groups.length ? `<h2>Koko shops in ${esc(hub.name)} by type</h2>
+  <div class="groups">
+  ${groups.join("\n  ")}
+  </div>` : ""}
+  ${mallSection}
+  ${nearSection}
+  <h2>${listHeading(list.length, n)}</h2>
+  ${memberList(hub, list)}
+  ${subPages.length ? `<h2>Shop by type in ${esc(hub.name)}</h2>
+  ${chipLinks(prefix, subPages.map((h) => [h.path, h.label, h.members.length]))}` : ""}
+  ${relCities.length ? `<h2>Nearby and related locations</h2>
+  ${chipLinks(prefix, relCities.map((r) => [r.hub.path, r.hub.name, r.n]))}` : ""}`;
+
+  return page({ title, description, path: hub.path, crumbs: [[hub.name, hub.path]], body });
+}
+
+function cityCatPage(hub) {
+  const { city, cat } = hub;
+  const n = hub.members.length;
+  const { online, active } = countsOf(hub.members);
+  const list = ranked(hub.members).slice(0, MAX_LIST);
+  const prefix = prefixFor(hub.path);
+  const lower = cat.label.toLowerCase();
+
+  const h1 = `${cat.label} in ${city.name} That Accept Koko`;
+  const title = fit([`Koko Payment ${cat.label} in ${city.name} (${num(n)})`, `${cat.label} in ${city.name} (${num(n)}) – Koko`, `${cat.label} in ${city.name} (${num(n)})`]);
+  const description = fit([
+    `${num(n)} ${lower} in ${city.name} that accept Koko payment, with the address and a map link for each outlet. Unofficial directory, updated ${updated}.`,
+    `${num(n)} ${lower} in ${city.name} that accept Koko Pay, with addresses and maps. Unofficial, updated ${updated}.`,
+  ], MAX_DESCRIPTION);
+
+  const malls = mallsOf(city).map((x) => ({ x, k: hub.members.filter((m) => x.set.has(m)).length })).filter((r) => r.k);
+  const intro = `Yes — ${num(n)} ${esc(lower)} with outlets in ${esc(city.name)} accept Koko payment.${malls.length ? ` ${esc(listPhrase(malls.slice(0, 2).map((r) => `${num(r.k)} are in ${r.x.name}`)))}.` : ""} ${num(online)} of them also sell online. Addresses and map links are below.`;
+
+  const others = cityCatsOf(city).filter((h) => h !== hub);
+  const elsewhere = cityCatHubs.filter((h) => h.cat === cat && h !== hub);
+  const body = `  <h1>${esc(h1)}</h1>
+  <p class="lede">${intro}</p>
+  ${updatedLine(prefix, active)}
+  <p><a class="cta" href="${prefix}${hub.filter}">Search and filter these ${esc(lower)}</a></p>
+  <p>See also: <a href="${prefix}${city.path}">all Koko shops in ${esc(city.name)}</a> · <a href="${prefix}${cat.path}">${esc(cat.label)} across Sri Lanka</a></p>
+  <h2>${listHeading(list.length, n)}</h2>
+  ${memberList(hub, list)}
+  ${others.length ? `<h2>Other shops in ${esc(city.name)}</h2>
+  ${chipLinks(prefix, others.map((h) => [h.path, h.label, h.members.length]))}` : ""}
+  ${elsewhere.length ? `<h2>${esc(cat.label)} in other cities</h2>
+  ${chipLinks(prefix, elsewhere.map((h) => [h.path, h.city.name, h.members.length]))}` : ""}`;
+
+  return page({ title, description, path: hub.path, crumbs: [[city.name, city.path], [hub.name, hub.path]], body });
+}
+
+function mallPage(hub) {
+  const { mall, city } = hub;
+  const n = hub.members.length;
+  const { active } = countsOf(hub.members);
+  const prefix = prefixFor(hub.path);
+  const types = topTypes(hub.members);
+
+  // Search Console: "kandy city centre directory", "kandy shopping complex".
+  const h1 = `${hub.display} Shops That Accept Koko`;
+  const title = fit([`${hub.display} Shops That Accept Koko (${num(n)})`, `${mall.name} Shops That Accept Koko (${num(n)})`, `${mall.name} Koko Shops (${num(n)})`]);
+  const description = fit([
+    `${mall.name} directory: ${num(n)} shops in ${mall.short || mall.name} that accept Koko Pay, with floor or unit and map links. Unofficial, updated ${updated}.`,
+    `${mall.name} directory: ${num(n)} shops that accept Koko Pay, with units and maps. Unofficial, updated ${updated}.`,
+  ], MAX_DESCRIPTION);
+  const intro = `Yes — ${plural(n, "shop")} in ${esc(hub.display)}, ${esc(city.name)}, accept Koko.${types.length ? ` Most are ${esc(listPhrase(types.slice(0, 3).map((g) => `${g.t.label.toLowerCase()} (${num(g.ms.length)})`)))}.` : ""} Floors and units are taken from each outlet's address where it gives one.`;
+
+  const otherMalls = mallsOf(city).filter((h) => h !== hub);
+  const subPages = cityCatsOf(city);
+  const body = `  <h1>${esc(h1)}</h1>
+  <p class="lede">${intro}</p>
+  ${updatedLine(prefix, active)}
+  <p>See also: <a href="${prefix}${city.path}">all Koko shops in ${esc(city.name)}</a></p>
+  <h2>Shops in ${esc(mall.short || mall.name)} that accept Koko</h2>
+  ${mallOutletList(hub)}
+  ${otherMalls.length ? `<h2>Other malls in ${esc(city.name)}</h2>
+  ${chipLinks(prefix, otherMalls.map((h) => [h.path, h.display, h.members.length]))}` : ""}
+  ${subPages.length ? `<h2>Shop by type in ${esc(city.name)}</h2>
+  ${chipLinks(prefix, subPages.map((h) => [h.path, h.label, h.members.length]))}` : ""}`;
+
+  return page({ title, description, path: hub.path, crumbs: [[city.name, city.path], [mall.name, hub.path]], body });
 }
 
 // ---------- guide ----------
@@ -346,7 +666,7 @@ function guidePage() {
     title: "What Is Koko Payment? How Koko Pay Works in Sri Lanka",
     description: "What is Koko payment in Sri Lanka? Unofficial guide to Koko Pay: 3 interest-free instalments over 60 days, spending limits, rescheduling fees and refunds.",
     path,
-    crumb: "How Koko works",
+    crumbs: [["How Koko works", path]],
     body,
   });
 }
@@ -411,7 +731,7 @@ ${jsonLd({ "@context": "https://schema.org", "@type": "WebSite", name: SITE_NAME
     <h3>Which shops accept Koko payment in Sri Lanka?</h3>
     <p>As of ${esc(updated)}, this directory lists ${num(n)} merchants that accept Koko: ${num(offline)} with in-store outlets, ${num(online)} that sell online and ${num(social)} that sell through social media. The biggest groups are ${esc(listPhrase(tagHubs.slice(0, 4).map((h) => `${h.label.toLowerCase()} (${num(h.members.length)})`)))}. Use the search box or the store types and locations above to narrow it down.</p>
     <h3>Which cities have the most shops that accept Koko?</h3>
-    <p>Counting merchants with an outlet in each place: ${listPhrase(cityHubs.filter((h) => !/^colombo \d/.test(h.key)).slice(0, 5).map((h) => `<a href="${h.path}">${esc(h.name)}</a> (${num(h.members.length)})`))}. The Colombo figure includes its numbered areas. Many more sell online.</p>
+    <p>Counting merchants with an outlet in each place: ${listPhrase(cityHubs.filter((h) => !isColomboArea(h.key)).slice(0, 5).map((h) => `<a href="${h.path}">${esc(h.name)}</a> (${num(h.members.length)})`))}. The Colombo figure includes its numbered areas. Many more sell online.</p>
     <h3>How do I pay with Koko?</h3>
     <p>Download the Koko app. When shopping online, choose Koko at checkout. In a store, scan the merchant's Koko QR code with the app. You pay the first of 3 instalments when you buy and the rest over 60 days, at 0% interest according to Koko. <a href="how-koko-works/">Read the full guide to fees, rescheduling and refunds</a>.</p>
     <h3>Is this the official Koko merchant list?</h3>
@@ -429,14 +749,17 @@ async function writePage(path, html) {
   await mkdir(path, { recursive: true });
   await writeFile(`${path}index.html`, html);
 }
-for (const hub of [...tagHubs, ...cityHubs]) await writePage(hub.path, hubPage(hub));
+for (const hub of tagHubs) await writePage(hub.path, tagPage(hub));
+for (const hub of cityHubs) await writePage(hub.path, cityPage(hub));
+for (const hub of mallHubs) await writePage(hub.path, mallPage(hub));
+for (const hub of cityCatHubs) await writePage(hub.path, cityCatPage(hub));
 await writePage("how-koko-works/", guidePage());
 await buildHome();
 
 const urls = [
   ["", lastmod],
   ["how-koko-works/", GUIDE_CHECKED],
-  ...[...tagHubs, ...cityHubs].map((h) => [h.path, lastmod]),
+  ...[...tagHubs, ...cityHubs, ...mallHubs, ...cityCatHubs].map((h) => [h.path, lastmod]),
 ];
 await writeFile("sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -444,4 +767,6 @@ ${urls.map(([p, d]) => `  <url><loc>${esc(`${BASE_URL}/${p}`)}</loc><lastmod>${d
 </urlset>
 `);
 
-console.log(`Built ${tagHubs.length} product hubs, ${cityHubs.length} city hubs, 1 guide, ${urls.length} sitemap URLs`);
+if (process.env.VERBOSE) console.log(`City x category decisions:\n  ${cityCatLog.join("\n  ")}`);
+for (const w of lengthWarnings) console.warn(`warning: ${w}`);
+console.log(`Built ${tagHubs.length} product hubs, ${cityHubs.length} city hubs, ${mallHubs.length} mall pages, ${cityCatHubs.length} city x category pages, 1 guide, ${urls.length} sitemap URLs`);
