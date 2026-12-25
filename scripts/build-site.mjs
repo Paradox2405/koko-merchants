@@ -95,9 +95,43 @@ const ranked = (ms) => ms.filter(listable).sort((a, b) => score(b) - score(a) ||
 // Every outlet is resolved to one place key. The CMS `branch` field is used when it is set,
 // after tidying spellings; outlets without a branch fall back to a known mall, then to a
 // curated town named in the address.
+
+// Curated towns: [display name, pattern]. Each pattern merges the CMS spellings of a branch
+// ("Rathnapura", "Kegalla", "Katugasthota") and finds the town in addresses that have no
+// branch. Add towns here; a town only gets a page at MIN_MERCHANTS or more. The list covers
+// the Kandy area (the flagship city) and the provinces where Google Trends shows "koko
+// payment" interest but the directory had no page (Sabaragamuwa 91, Uva 88; Dec 2026).
+const TOWNS = {
+  // Kandy and nearby (Central)
+  kandy: ["Kandy", /\bkandy\b/],
+  peradeniya: ["Peradeniya", /\bperadeniya\b/],
+  katugastota: ["Katugastota", /\bkatugast?h?ota\b/],
+  pilimathalawa: ["Pilimathalawa", /\bpilimatha?lawa\b/],
+  digana: ["Digana", /\bdigana\b/],
+  akurana: ["Akurana", /\bakurana\b/],
+  kundasale: ["Kundasale", /\bkundasale\b/],
+  kadugannawa: ["Kadugannawa", /\bkadugannawa\b/],
+  gampola: ["Gampola", /\bgampola\b/],
+  // Sabaragamuwa
+  ratnapura: ["Ratnapura", /\brath?napura\b/],
+  balangoda: ["Balangoda", /\bbalangoda\b/],
+  kegalle: ["Kegalle", /\bkegall[ea]\b/],
+  mawanella: ["Mawanella", /\bmawanella\b/],
+  // Uva
+  badulla: ["Badulla", /\bbadulla\b/],
+  bandarawela: ["Bandarawela", /\bbandarawela\b/],
+  // Elsewhere, where the CMS spells a town more than one way
+  kalutara: ["Kalutara", /\bkaluth?ara\b/],
+  polonnaruwa: ["Polonnaruwa", /\bpolonnaruwa\b/],
+  dambulla: ["Dambulla", /\bdambulla\b/],
+  batticaloa: ["Batticaloa", /\bbatticaloa\b/],
+  jaffna: ["Jaffna", /\bjaffna\b/],
+};
+const TOWN_BRANCH = Object.entries(TOWNS).map(([key, [, re]]) => [key, new RegExp("^(?:" + re.source + ")$")]);
+
 const BRANCH_ALIASES = {
   kcc: "kandy", "kandy city centre": "kandy", "kandy city center": "kandy", "cross st - kandy": "kandy",
-  katugasthota: "katugastota", keleniya: "kelaniya",
+  keleniya: "kelaniya",
   ogf: "colombo", "one galle face": "colombo", hcm: "colombo", "havelock city": "colombo", "havelock city mall": "colombo",
   ccc: "colombo", "colombo city centre": "colombo", "cinnamon grand colombo": "colombo",
 };
@@ -108,7 +142,7 @@ function placeKey(branch) {
   const area = k.match(/^colombo\s*-?\s*0*(\d{1,2}?)(?:00)?$/);
   if (area && +area[1] >= 1 && +area[1] <= 15) return `colombo ${area[1].padStart(2, "0")}`;
   const bare = k.replace(/,?\s*\d{5}$/, "").trim(); // "Gampola, 20500", "Moratuwa 10400"
-  return BRANCH_ALIASES[bare] ?? bare;
+  return BRANCH_ALIASES[bare] ?? TOWN_BRANCH.find(([, re]) => re.test(bare))?.[0] ?? bare;
 }
 const cleanBranch = (b) => (b || "").trim().replace(/\s+/g, " ").replace(/[\s.,]+$/, "").replace(/,?\s*\d{5}$/, "").trim();
 
@@ -127,24 +161,13 @@ const MALLS = [
 ];
 const mallText = (l) => `${l.address || ""} ${l.outlet || ""}`;
 
-// Towns that often appear only in the address. Road names are removed first, because
-// "Peradeniya Rd, Kandy" is in Kandy and "Kandy Rd, Kadawatha" is in Kadawatha.
-const ADDRESS_TOWNS = {
-  kandy: ["Kandy", /\bkandy\b/],
-  peradeniya: ["Peradeniya", /\bperadeniya\b/],
-  katugastota: ["Katugastota", /\bkatugast?h?ota\b/],
-  pilimathalawa: ["Pilimathalawa", /\bpilimatha?lawa\b/],
-  digana: ["Digana", /\bdigana\b/],
-  akurana: ["Akurana", /\bakurana\b/],
-  kundasale: ["Kundasale", /\bkundasale\b/],
-  kadugannawa: ["Kadugannawa", /\bkadugannawa\b/],
-  gampola: ["Gampola", /\bgampola\b/],
-};
+// For addresses, road names are removed first, because "Peradeniya Rd, Kandy" is in Kandy
+// and "Kandy Rd, Kadawatha" (or "Badulla Rd, Bandarawela") is not in Kandy (or Badulla).
 const ROADS = /\b[a-z]+(?:\s*-\s*[a-z]+)?\s+(?:rd|road|mawatha)\b/gi;
 function townFromAddress(address) {
   const text = (address || "").toLowerCase().replace(ROADS, " ");
   let best = "", at = -1;
-  for (const [key, [, re]] of Object.entries(ADDRESS_TOWNS)) {
+  for (const [key, [, re]] of Object.entries(TOWNS)) {
     for (const hit of text.matchAll(new RegExp(re.source, "g"))) if (hit.index > at) { at = hit.index; best = key; }
   }
   return best; // the last town named, since addresses end with the town
@@ -215,13 +238,13 @@ for (const h of tagHubs) h.set = new Set(h.members);
 
 const spellings = new Map(); // place key -> { spelling: count }
 for (const [l, key] of PLACE) {
-  const name = key && (ADDRESS_TOWNS[key]?.[0] || cleanBranch(l.branch));
+  const name = key && (TOWNS[key]?.[0] || cleanBranch(l.branch));
   if (!name) continue;
   const s = spellings.get(key) || {};
   s[name] = (s[name] || 0) + 1;
   spellings.set(key, s);
 }
-const placeName = (key) => ADDRESS_TOWNS[key]?.[0] || Object.entries(spellings.get(key) || { [key]: 1 }).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+const placeName = (key) => TOWNS[key]?.[0] || Object.entries(spellings.get(key) || { [key]: 1 }).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
 const cityHubs = [...spellings.keys()]
   .map((key) => {
     const name = placeName(key);
