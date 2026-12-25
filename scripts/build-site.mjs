@@ -435,7 +435,29 @@ function footerNav(prefix) {
 }
 
 const lengthWarnings = [];
-function page({ title, description, path, crumbs, body }) {
+// Hubs are collections of merchants: CollectionPage + ItemList of the merchant pages listed
+// on them (not a rich-result type, but it says what the page is). Merchant pages get no
+// business markup, because we don't own or speak for those businesses.
+function collectionLd({ name, description, path, members }) {
+  const urls = [...new Set(members.filter((m) => merchantPath.has(m)).map((m) => merchantPath.get(m)))];
+  const nameOf = new Map(members.filter((m) => merchantPath.has(m)).reverse().map((m) => [merchantPath.get(m), displayName(m.name)]));
+  return {
+    "@context": "https://schema.org",
+    "@type": "CollectionPage",
+    name,
+    description,
+    url: `${BASE_URL}/${path}`,
+    inLanguage: "en",
+    isPartOf: { "@type": "WebSite", name: SITE_NAME, url: `${BASE_URL}/` },
+    mainEntity: {
+      "@type": "ItemList",
+      numberOfItems: urls.length,
+      itemListElement: urls.map((u, i) => ({ "@type": "ListItem", position: i + 1, url: `${BASE_URL}/${u}`, name: nameOf.get(u) })),
+    },
+  };
+}
+
+function page({ title, description, path, crumbs, body, jsonld = [] }) {
   if (title.length > MAX_TITLE) lengthWarnings.push(`title ${title.length} chars on /${path}: ${title}`);
   if (description.length > MAX_DESCRIPTION) lengthWarnings.push(`description ${description.length} chars on /${path}`);
   const prefix = prefixFor(path);
@@ -448,7 +470,7 @@ function page({ title, description, path, crumbs, body }) {
 ${headMeta({ title, description, path, prefix })}
 <link rel="stylesheet" href="${prefix}assets/site.css">
 <script>try{if(localStorage.getItem("theme")==="dark")document.documentElement.dataset.theme="dark"}catch{}</script>
-${breadcrumbs(crumbs)}
+${breadcrumbs(crumbs)}${jsonld.map((o) => `\n${jsonLd(o)}`).join("")}
 </head>
 <body>
 <div class="wrap prose">
@@ -634,7 +656,7 @@ function tagPage(hub) {
   ${relCities.length ? `<h2>Where to find ${esc(phrase)}</h2>
   ${relLinks(relCities)}` : ""}`;
 
-  return page({ title, description, path: hub.path, crumbs: [[hub.label, hub.path]], body });
+  return page({ title, description, path: hub.path, crumbs: [[hub.label, hub.path]], body, jsonld: [collectionLd({ name: h1, description, path: hub.path, members: list })] });
 }
 
 // "Level 3, unit 68" from "No L3-68, Kandy City Centre", "1st floor" from "1st Floro, KCC Mall".
@@ -761,7 +783,7 @@ function cityPage(hub) {
   ${relCities.length ? `<h2>Nearby and related locations</h2>
   ${chipLinks(prefix, relCities.map((r) => [r.hub.path, r.hub.name, r.n]))}` : ""}`;
 
-  return page({ title, description, path: hub.path, crumbs: [[hub.name, hub.path]], body });
+  return page({ title, description, path: hub.path, crumbs: [[hub.name, hub.path]], body, jsonld: [collectionLd({ name: h1, description, path: hub.path, members: list })] });
 }
 
 function cityCatPage(hub) {
@@ -796,7 +818,7 @@ function cityCatPage(hub) {
   ${elsewhere.length ? `<h2>${esc(cat.label)} in other cities</h2>
   ${chipLinks(prefix, elsewhere.map((h) => [h.path, h.city.name, h.members.length]))}` : ""}`;
 
-  return page({ title, description, path: hub.path, crumbs: [[city.name, city.path], [hub.name, hub.path]], body });
+  return page({ title, description, path: hub.path, crumbs: [[city.name, city.path], [hub.name, hub.path]], body, jsonld: [collectionLd({ name: h1, description, path: hub.path, members: list })] });
 }
 
 function mallPage(hub) {
@@ -828,7 +850,7 @@ function mallPage(hub) {
   ${subPages.length ? `<h2>Shop by type in ${esc(city.name)}</h2>
   ${chipLinks(prefix, subPages.map((h) => [h.path, h.label, h.members.length]))}` : ""}`;
 
-  return page({ title, description, path: hub.path, crumbs: [[city.name, city.path], [mall.name, hub.path]], body });
+  return page({ title, description, path: hub.path, crumbs: [[city.name, city.path], [mall.name, hub.path]], body, jsonld: [collectionLd({ name: h1, description, path: hub.path, members: [...hub.members].sort(byName) })] });
 }
 
 // ---------- merchant pages ----------
