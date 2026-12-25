@@ -76,3 +76,4 @@ a{color:var(--accent)}h2{margin:0}h3{margin:18px 0 8px;font-size:1rem}
 .mcard{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:7px;overflow-wrap:anywhere}
 .meta{color:var(--mute);font-size:.85rem}
 .outlets{margin:0;padding-left:18px;font-size:.85rem}
+.popular{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:12px 0 0;font-size:.85rem}.popular-label{color:var(--mute);font-weight:600}

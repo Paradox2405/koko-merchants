@@ -130,6 +130,19 @@ const cityHubs = [...cities.entries()]
 for (const h of [...tagHubs, ...cityHubs]) h.set = new Set(h.members);
 const hubText = (h) => (h.kind === "tag" ? h.label : `Koko shops in ${h.name}`);
 
+// The pages and wording that already earn clicks in Search Console (Dec 2026), linked high
+// on the home page and in every footer. Entries whose page isn't built are skipped.
+const POPULAR = [
+  ["Koko payment tyre shops", "stores/tyre-shops/"],
+  ["Hotels that accept Koko Pay", "stores/hotels/"],
+  ["Koko shops in Kandy", "locations/kandy/"],
+  ["Koko shops in Colombo", "locations/colombo/"],
+  ["Clothing stores that accept Koko", "stores/fashion/"],
+  ["How Koko Pay works", "how-koko-works/"],
+];
+const builtPaths = new Set(["how-koko-works/", ...[...tagHubs, ...cityHubs].map((h) => h.path)]);
+const popular = POPULAR.filter(([, path]) => builtPaths.has(path));
+
 // The hubs of `pool` that share the most merchants with `hub`.
 function related(hub, pool, limit) {
   return pool
@@ -172,11 +185,13 @@ const DISCLAIMER = "Unofficial directory, not affiliated with Koko or any mercha
 
 function footerNav(prefix) {
   const link = (h) => `<a href="${prefix}${h.path}">${esc(hubText(h))}</a>`;
+  const popularPaths = new Set(popular.map(([, path]) => path));
+  const notPopular = (h) => !popularPaths.has(h.path);
   return `<nav class="foot-nav" aria-label="Browse the directory">
     <a href="${prefix}">All Koko shops</a>
-    <a href="${prefix}how-koko-works/">How Koko works</a>
-    ${tagHubs.slice(0, 6).map(link).join("\n    ")}
-    ${cityHubs.slice(0, 6).map(link).join("\n    ")}
+    ${popular.map(([text, path]) => `<a href="${prefix}${path}">${esc(text)}</a>`).join("\n    ")}
+    ${tagHubs.filter(notPopular).slice(0, 6).map(link).join("\n    ")}
+    ${cityHubs.filter(notPopular).slice(0, 6).map(link).join("\n    ")}
   </nav>`;
 }
 
@@ -377,6 +392,9 @@ async function buildHome() {
 ${jsonLd({ "@context": "https://schema.org", "@type": "WebSite", name: SITE_NAME, url: `${BASE_URL}/`, inLanguage: "en" })}`);
   html = region(html, "updated", `${num(n)} stores that accept Koko. Updated ${esc(updated)}.`);
   html = region(html, "intro", `<p class="lede">Find shops in Sri Lanka that accept Koko buy now, pay later: ${num(online)} online, ${num(offline)} with in-store outlets and ${num(social)} on social media. This is an independent directory, not run by Koko. <a href="how-koko-works/">How Koko works</a>.</p>`);
+  html = region(html, "popular", `<nav class="popular" aria-label="Popular searches"><span class="popular-label">Popular searches:</span>
+  ${popular.map(([text, path]) => `<a class="chip-link" href="${path}">${esc(text)}</a>`).join("\n  ")}
+</nav>`);
   html = region(html, "grid", ranked(ALL).slice(0, HOME_CARDS).sort(byName).map(homeCard).join("\n"));
   html = region(html, "browse", `<section class="browse" aria-label="Browse the directory">
     <h2>Koko shops by product type</h2>
