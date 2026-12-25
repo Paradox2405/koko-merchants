@@ -509,7 +509,7 @@ function merchantRow(m, hub) {
     outlets = `<ul class="outlets">${items}${extra}</ul>`;
   }
   return `<li class="mcard">
-      <div class="top">${logoTile(m)}<div><strong>${merchantName(m, prefixFor(hub.path))}</strong>${badge}</div></div>
+      <div class="top">${logoTile(m, { banner: false })}<div><strong>${merchantName(m, prefixFor(hub.path))}</strong>${badge}</div></div>
       <div class="meta">${chans(m).join(" · ")}${site ? ` · ${extLink(site, "Website")}` : ""}</div>
       ${outlets}${tags ? `<div class="chips">${tags}</div>` : ""}
     </li>`;
@@ -938,7 +938,7 @@ function merchantPage(m) {
       .slice(0, SIMILAR);
   }
 
-  const logo = SHOW_IMAGES && safeUrl(m.logo) ? `<img class="mlogo" src="${esc(safeUrl(m.logo))}" alt="${esc(name)} logo" width="54" height="54" loading="lazy" decoding="async" onerror="this.remove()">` : "";
+  const logo = SHOW_IMAGES && safeUrl(m.logo) ? `<img class="mlogo" src="${esc(safeUrl(m.logo))}" alt="${esc(name)} logo" width="54" height="54" decoding="async" onerror="this.remove()">` : "";
   const body = `  <h1>Does ${esc(name)} Accept Koko Payment?</h1>
   <p class="lede">${logo}Yes — ${esc(name)} is listed as accepting Koko ${esc(listPhrase(channelText))}, according to Koko's merchant list on ${esc(updated)}.</p>
   <p class="sub">Check with ${esc(name)} or in the Koko app before you buy: merchants, outlets and discounts change. This page is part of an unofficial directory and isn't run by Koko or ${esc(name)}.</p>
@@ -1041,19 +1041,23 @@ function region(html, name, content) {
 
 // index.html owns the SHOW_IMAGES switch, so the static pages follow it too.
 const SHOW_IMAGES = /const SHOW_IMAGES = true/.test(await readFile("index.html", "utf8"));
+const FIRST_ROW = 4; // cards per row on a wide screen; images after these load lazily (same in index.html)
 
 // Same markup as logoHTML() in index.html: logo, then banner, then the letter tile if neither exists or loads.
-function logoTile(m) {
-  const src = SHOW_IMAGES ? safeUrl(m.logo) || safeUrl(m.banner) : null;
-  const img = src ? `<img ${safeUrl(m.logo) ? "" : 'class="fill" '}loading="lazy" alt="${esc(m.name)}" src="${esc(src)}" onerror="this.remove()">` : "";
+// Hub pages pass banner: false. Banners are large images cropped to a 54px tile, and most
+// merchants only have a banner, so a list of 100 would download ~80 of them for nothing.
+// The home grid matches the app and loads its first row eagerly (above the fold).
+function logoTile(m, { banner = true, eager = false } = {}) {
+  const src = SHOW_IMAGES ? safeUrl(m.logo) || (banner ? safeUrl(m.banner) : null) : null;
+  const img = src ? `<img ${safeUrl(m.logo) ? "" : 'class="fill" '}${eager ? "" : 'loading="lazy" '}decoding="async" width="54" height="54" alt="${esc(m.name)}" src="${esc(src)}" onerror="this.remove()">` : "";
   return `<div class="logo" style="--h:${hue(m.name)}"><span>${esc(m.name.charAt(0).toUpperCase())}</span>${img}</div>`;
 }
 
 // Same markup as cardHTML() in index.html, but not clickable until the app takes over.
-function homeCard(m) {
+function homeCard(m, i) {
   const chips = m.tags.slice(0, 3).map((t) => `<span class="chip">${esc(t)}</span>`).join("") + (m.tags.length > 3 ? `<span class="chip">+${m.tags.length - 3}</span>` : "");
   const badge = isActive(m) ? `<span class="badge">${esc(m.discount)}</span>` : "";
-  return `<article class="card"><div class="top">${logoTile(m)}<div><div class="name">${merchantName(m, "")}</div>${badge}</div></div><div class="ch">${chans(m).map((c) => `<span class="pill">${c}</span>`).join("")}</div><div class="chips">${chips}</div></article>`;
+  return `<article class="card"><div class="top">${logoTile(m, { eager: i < FIRST_ROW })}<div><div class="name">${merchantName(m, "")}</div>${badge}</div></div><div class="ch">${chans(m).map((c) => `<span class="pill">${c}</span>`).join("")}</div><div class="chips">${chips}</div></article>`;
 }
 
 async function buildHome() {
