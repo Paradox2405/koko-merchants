@@ -2,7 +2,8 @@
 // Usage (from the repo root): node scripts/build-site.mjs
 //
 // Writes:  stores/<slug>/, locations/<city>/ (plus <city>/<category>/ and <city>/<mall>/),
-//          how-koko-works/, sitemap.xml
+//          merchant/<slug>/, how-koko-works/, sitemap.xml (an index of sitemap-hubs.xml
+//          and sitemap-merchants.xml), data/slugs.json (appended, never pruned)
 // Updates: the <!-- seo:NAME:start/end --> regions of index.html
 //
 // Output depends only on the data file (dates come from its generatedAt, never
@@ -20,6 +21,9 @@ const MAX_GROUPS = 8; // groups shown on a city page
 const GROUP_NAMES = 5; // merchants named in each group
 const MAX_TITLE = 60; // longer titles are cut in search results
 const MAX_DESCRIPTION = 155;
+const MERCHANT_PAGE_LIMIT = 1500; // phase 1: publish at most about this many merchant pages
+const SIMILAR = 6; // "similar shops nearby" on a merchant page
+const SLUGS_FILE = "data/slugs.json"; // merchant id -> slug, committed so URLs never change
 const GUIDE_CHECKED = "2026-11-07"; // update when re-checking the guide against paykoko.com
 
 const OFFICIAL_SITE = "https://www.paykoko.com/";
@@ -304,6 +308,68 @@ const mallsOf = (city) => mallHubs.filter((h) => h.city === city);
 // The city x category page for a city, falling back to Colombo's for the numbered areas.
 const cityCatFor = (city, tagHub) => cityCatHubs.find((h) => h.cat === tagHub && (h.city === city || (isColomboArea(city.key) && h.city.key === "colombo")));
 
+// ---------- merchant pages: selection and slugs ----------
+// Quality gate: a real name (not a phone number or URL), a website or an outlet with an
+// address, and at least one category tag.
+const realName = (n) => listable({ name: n }) && /[a-z]{2}/i.test(n) && !/^(https?:|www\.)|:\/\/|\.[a-z]{2,6}\//i.test(n.trim());
+const addressed = (m) => outletsWhere(m, (l) => (l.address || "").trim().length >= 5);
+const gated = ALL.filter((m) => realName(m.name) && (hasSite(m) || addressed(m).length) && m.tags.some((t) => TAGS[t]));
+
+// Phase 1 publishes the first tier that fits MERCHANT_PAGE_LIMIT, so Search Console can show
+// the first batch being indexed before more are added. The priority hubs are where Search
+// Console shows people searching for named stores (DSI Tyres, Samoon Tyre Works, Kandy shops).
+const PRIORITY_PATHS = ["stores/tyre-shops/", "stores/hotels/", "locations/kandy/"];
+const priority = new Set([...tagHubs, ...cityHubs].filter((h) => PRIORITY_PATHS.includes(h.path)).flatMap((h) => h.members));
+const TIERS = [
+  ["pass the quality gate", () => true],
+  ["and have an outlet with an address", (m) => addressed(m).length > 0],
+  ["and have 2+ outlets, a website, or are in a priority hub (tyres, hotels, Kandy)", (m) => addressed(m).length > 1 || hasSite(m) || priority.has(m)],
+  ["and have 2+ outlets or a website", (m) => addressed(m).length > 1 || hasSite(m)],
+  ["and have 2+ outlets", (m) => addressed(m).length > 1],
+];
+// Stores people searched for together with "koko" (Search Console queries and Google Trends
+// rising topics, Dec 2026). They get a page whenever they pass the gate, whatever the tier.
+const SEARCHED_STORES = /\b(dsi tyres?|samoon tyre|lady ?j|house of fashions?|pink arcade|tfs|cool planet|sky ?one|ethniqa|kids ?ware ?house|sridhara tyre|barracks clothing|brands ?global|mrf|donz emporium|msk computers|chroma tech|hello mobile|ss ?tech computers|nilantha tyre|ama perfumes|cute (?:&|and) cozy|fabulize|sports kingdom|dubaishopping)\b/i;
+const tierLog = [];
+let tierPool = gated;
+let chosenTier = null;
+for (const [label, test] of TIERS) {
+  tierPool = tierPool.filter(test);
+  const fits = tierPool.length <= MERCHANT_PAGE_LIMIT;
+  tierLog.push(`${num(tierPool.length)} merchants ${label}${fits && !chosenTier ? "  <- phase 1" : ""}`);
+  if (fits && !chosenTier) chosenTier = new Set(tierPool);
+}
+chosenTier ||= new Set(tierPool);
+const searched = gated.filter((m) => SEARCHED_STORES.test(m.name));
+const selected = gated.filter((m) => chosenTier.has(m) || searched.includes(m));
+tierLog.push(`${num(searched.length)} searched-for stores pass the gate (${num(searched.filter((m) => !chosenTier.has(m)).length)} added outside the tier): ${searched.map((m) => m.name).join(", ")}`);
+
+// Same-name records share one page, because the CMS has duplicates (Blue Line Collection,
+// Raj Fragrances, Sothys...). The record with the most outlets leads; the page lists the
+// outlets of every record in the group, and hub cards of any of them link to it.
+const nameKey = (m) => slugify(m.name) || `id-${m.id}`;
+const leadFirst = (a, b) => addressed(b).length - addressed(a).length || hasSite(b) - hasSite(a) || score(b) - score(a) || a.id - b.id;
+const sameName = new Map();
+for (const m of selected) sameName.set(nameKey(m), [...(sameName.get(nameKey(m)) || []), m]);
+for (const group of sameName.values()) group.sort(leadFirst);
+const published = [...sameName.values()].map((group) => group[0]);
+const groupOf = (m) => sameName.get(nameKey(m));
+tierLog.push(`${num(selected.length - published.length)} same-name duplicates folded into another record's page`);
+
+// Slugs are slugify(name), plus the id only when the slug is taken. Once given, a slug is
+// kept forever (also after the merchant leaves the data), so URLs never change or get reused.
+const slugs = JSON.parse(await readFile(SLUGS_FILE, "utf8").catch(() => "{}"));
+const takenSlugs = new Set(Object.values(slugs));
+for (const m of [...published].sort((a, b) => a.id - b.id)) {
+  if (slugs[m.id]) continue;
+  const base = slugify(m.name) || "merchant";
+  let slug = takenSlugs.has(base) ? `${base}-${m.id}` : base;
+  while (takenSlugs.has(slug)) slug = `${slug}-${m.id}`;
+  slugs[m.id] = slug;
+  takenSlugs.add(slug);
+}
+const merchantPath = new Map(selected.map((m) => [m, `merchant/${slugs[groupOf(m)[0].id]}/`]));
+
 // The pages and wording that already earn clicks in Search Console (Dec 2026), linked high
 // on the home page and in every footer. Entries whose page isn't built are skipped.
 const POPULAR = [
@@ -401,7 +467,8 @@ ${body}
 }
 
 // ---------- hub pages ----------
-const merchantName = (m) => esc(m.name);
+// A merchant's name, linked to its page when it has one.
+const merchantName = (m, prefix) => (merchantPath.has(m) ? `<a href="${prefix}${merchantPath.get(m)}">${esc(m.name)}</a>` : esc(m.name));
 
 function merchantRow(m, hub) {
   const badge = isActive(m)
@@ -420,7 +487,7 @@ function merchantRow(m, hub) {
     outlets = `<ul class="outlets">${items}${extra}</ul>`;
   }
   return `<li class="mcard">
-      <div class="top">${logoTile(m)}<div><strong>${merchantName(m)}</strong>${badge}</div></div>
+      <div class="top">${logoTile(m)}<div><strong>${merchantName(m, prefixFor(hub.path))}</strong>${badge}</div></div>
       <div class="meta">${chans(m).join(" · ")}${site ? ` · ${extLink(site, "Website")}` : ""}</div>
       ${outlets}${tags ? `<div class="chips">${tags}</div>` : ""}
     </li>`;
@@ -487,14 +554,14 @@ function unitOf(l) {
 }
 
 // A compact list of the outlets in a mall: name, unit or floor, map link.
-function mallOutletList(hub) {
+function mallOutletList(hub, prefix) {
   const rows = [];
   for (const [m, outlets] of hub.outlets) for (const l of outlets) rows.push({ m, l, unit: unitOf(l) });
   rows.sort((a, b) => a.unit.level - b.unit.level || byName(a.m, b.m) || a.unit.text.localeCompare(b.unit.text));
   return `<ul class="outlet-list">
     ${rows.map(({ m, l, unit }) => {
       const map = safeUrl(l.map);
-      return `<li><strong>${merchantName(m)}</strong>${unit.text ? ` <span class="unit">${esc(unit.text)}</span>` : ""}${map ? ` ${extLink(map, "Map")}` : ""}</li>`;
+      return `<li><strong>${merchantName(m, prefix)}</strong>${unit.text ? ` <span class="unit">${esc(unit.text)}</span>` : ""}${map ? ` ${extLink(map, "Map")}` : ""}</li>`;
     }).join("\n    ")}
   </ul>`;
 }
@@ -521,7 +588,7 @@ function cityPage(hub) {
 
   const groups = types.slice(0, MAX_GROUPS).map(({ t, ms }) => {
     const sub = cityCatFor(hub, t);
-    const names = ranked(ms).slice(0, GROUP_NAMES).map(merchantName);
+    const names = ranked(ms).slice(0, GROUP_NAMES).map((m) => merchantName(m, prefix));
     const more = sub
       ? `<a href="${prefix}${sub.path}">See all ${sub.city === hub ? num(ms.length) : num(sub.members.length)} ${esc(t.label.toLowerCase())} in ${esc(sub.city.name)}</a>`
       : `<a href="${prefix}${t.path}">${esc(t.label)} across Sri Lanka</a>`;
@@ -536,7 +603,7 @@ function cityPage(hub) {
     const [mall] = malls;
     mallSection = `<h2 id="${mall.slug}">${esc(mall.display)}</h2>
   <p>${plural(mall.members.length, "shop")} in ${esc(mall.name)} accept Koko. <a href="${prefix}${mall.path}">${esc(mall.name)} directory: shops by floor, with map links</a>.</p>
-  ${mallOutletList(mall)}`;
+  ${mallOutletList(mall, prefix)}`;
   } else if (malls.length) {
     mallSection = `<h2>Shopping malls in ${esc(hub.name)}</h2>
   ${chipLinks(prefix, malls.map((x) => [x.path, x.display, x.members.length]))}`;
@@ -552,7 +619,7 @@ function cityPage(hub) {
   <ul class="near">
     ${near.map(({ town, page: p }) => p
       ? `<li><a href="${prefix}${p.path}">Koko shops in ${esc(town.name)}</a> (${plural(town.members.length, "shop")})</li>`
-      : `<li><strong>${esc(town.name)}</strong> (${plural(town.members.length, "shop")}): ${listPhrase(ranked(town.members).map(merchantName))}</li>`).join("\n    ")}
+      : `<li><strong>${esc(town.name)}</strong> (${plural(town.members.length, "shop")}): ${listPhrase(ranked(town.members).map((m) => merchantName(m, prefix)))}</li>`).join("\n    ")}
   </ul>`;
   }
 
@@ -636,13 +703,123 @@ function mallPage(hub) {
   ${updatedLine(prefix, active)}
   <p>See also: <a href="${prefix}${city.path}">all Koko shops in ${esc(city.name)}</a></p>
   <h2>Shops in ${esc(mall.short || mall.name)} that accept Koko</h2>
-  ${mallOutletList(hub)}
+  ${mallOutletList(hub, prefix)}
   ${otherMalls.length ? `<h2>Other malls in ${esc(city.name)}</h2>
   ${chipLinks(prefix, otherMalls.map((h) => [h.path, h.display, h.members.length]))}` : ""}
   ${subPages.length ? `<h2>Shop by type in ${esc(city.name)}</h2>
   ${chipLinks(prefix, subPages.map((h) => [h.path, h.label, h.members.length]))}` : ""}`;
 
   return page({ title, description, path: hub.path, crumbs: [[city.name, city.path], [mall.name, hub.path]], body });
+}
+
+// ---------- merchant pages ----------
+// The location page for a place key: its own page, or Colombo's for a numbered area without one.
+const hubForPlace = (key) => cityByKey.get(key) || (/^colombo( \d\d)?$/.test(key) ? cityByKey.get("colombo") : null);
+const shortUrl = (u) => u.replace(/^https?:\/\/(www\.)?/i, "").replace(/[?#].*$/, "").replace(/\/$/, "");
+// Some CMS names are all lower case ("new samoon tyre works"); capitalise those for headings.
+const displayName = (n) => (/[A-Z]/.test(n) ? n : n.replace(/(^|[\s(&/-])([a-z])/g, (_, a, b) => a + b.toUpperCase()));
+
+function merchantPage(m) {
+  const path = merchantPath.get(m);
+  const prefix = prefixFor(path);
+  const name = displayName(m.name.trim());
+  const group = groupOf(m);
+  const outlets = outletsWhere({ locations: group.flatMap((r) => r.locations) }, () => true);
+  const n = outlets.length;
+  const site = safeUrl(m.siteUrl) || group.map((r) => safeUrl(r.siteUrl)).find(Boolean);
+  const social = safeUrl(m.socialUrl) || group.map((r) => safeUrl(r.socialUrl)).find(Boolean);
+  const online = group.some((r) => r.online) || !!site;
+  const onSocial = group.some((r) => r.social);
+  // In-store only when Koko's data says so (the flag or the "In Store" type), not just because an outlet is listed.
+  const inStore = n > 0 && group.some((r) => r.offline || r.types.includes("In Store"));
+
+  // Outlets grouped by place, biggest first.
+  const byPlace = new Map();
+  for (const l of outlets) {
+    const key = PLACE.get(l) || "";
+    if (!byPlace.has(key)) byPlace.set(key, []);
+    byPlace.get(key).push(l);
+  }
+  const groups = [...byPlace.entries()]
+    .map(([key, ls]) => ({ key, ls, name: key ? placeName(key) : "Other locations", hub: key ? hubForPlace(key) : null }))
+    .sort((a, b) => !a.key - !b.key || b.ls.length - a.ls.length || a.name.localeCompare(b.name));
+  const places = groups.filter((g) => g.key);
+  const main = places[0];
+  const cityHubsHere = [...new Set(places.map((g) => g.hub).filter(Boolean))];
+  const types = tagHubs.filter((h) => group.some((r) => h.set.has(r)));
+
+  const channelText = [online && "online", inStore && `in-store at ${plural(n, "outlet")}`, onSocial && "on social media"].filter(Boolean);
+  const chanTitle = online && inStore ? "Online & In-Store" : inStore ? "In-Store" : "Online";
+  const fallback = `${clip(name, MAX_TITLE - 15)} – Koko Payment`;
+  const title = fit(places.length === 1
+    ? [`Does ${name} Accept Koko Payment? (${main.name})`, `Does ${name} Accept Koko? (${main.name})`, `${name} Koko Payment – ${chanTitle}`, `Does ${name} Accept Koko?`, fallback]
+    : [`${name} Koko Payment – ${chanTitle}`, `Does ${name} Accept Koko Payment?`, `Does ${name} Accept Koko?`, fallback]);
+  const chanDesc = listPhrase([online && "online", inStore && "in-store"].filter(Boolean));
+  const where = (k) => (places.length ? ` in ${listPhrase(places.slice(0, k).map((g) => g.name))}${places.length > k ? " and more" : ""}` : "");
+  const tail = `Unofficial directory, updated ${updated}.`;
+  const description = fit(inStore
+    ? [3, 2, 1, 0].map((k) => `${name} accepts Koko Pay ${chanDesc} at ${plural(n, "outlet")}${k ? where(k) : ""}. ${tail}`)
+    : [`${name} accepts Koko Pay ${chanDesc || "on social media"}. ${tail}`], MAX_DESCRIPTION);
+  const active = group.find(isActive);
+
+  const discount = active
+    ? `<dt>Discount</dt><dd>${esc(active.discount)}${active.end ? `, until ${esc(fmtDate(active.end))}` : ""} (as of ${esc(updated)})${active.discountNote ? `<br><small>${esc(active.discountNote)}</small>` : ""}</dd>`
+    : "";
+  const outletItem = (l, showPlace) => {
+    const map = safeUrl(l.map);
+    const g = showPlace && groups.find((x) => x.ls.includes(l));
+    const named = (l.address || "").toLowerCase().includes((g?.name || "").toLowerCase());
+    const placeText = g && g.key && !named ? (g.hub ? ` (<a href="${prefix}${g.hub.path}">${esc(g.name)}</a>)` : ` (${esc(g.name)})`) : "";
+    const label = l.outlet && l.outlet.trim() !== name ? `<strong>${esc(l.outlet)}</strong>: ` : "";
+    return `<li>${label}${esc(l.address || l.branch || "Address not listed")}${placeText}${map ? ` ${extLink(map, "Map")}` : ""}</li>`;
+  };
+  const outletHtml = !n ? "" : groups.length > 1 && n > 6
+    ? groups.map((g) => `<h3>${g.hub ? `<a href="${prefix}${g.hub.path}">${esc(g.name)}</a>` : esc(g.name)} <span class="unit">${plural(g.ls.length, "outlet")}</span></h3>
+  <ul class="outlet-list">
+    ${g.ls.map((l) => outletItem(l, false)).join("\n    ")}
+  </ul>`).join("\n  ")
+    : `<ul class="outlet-list">
+    ${outlets.map((l) => outletItem(l, true)).join("\n    ")}
+  </ul>`;
+
+  // Similar shops nearby: published merchants with an outlet in the same place and a shared
+  // store type, most types in common first.
+  let similar = [];
+  if (main && types.length) {
+    const near = main.hub && main.key === main.hub.key ? main.hub.members : ALL.filter((o) => o.locations.some((l) => PLACE.get(l) === main.key));
+    const seen = new Set([path]);
+    similar = near
+      .filter((o) => merchantPath.has(o) && !group.includes(o))
+      .map((o) => ({ o, shared: types.filter((t) => t.set.has(o)).sort((a, b) => a.members.length - b.members.length) }))
+      .filter((x) => x.shared.length)
+      .sort((a, b) => b.shared.length - a.shared.length || score(b.o) - score(a.o) || byName(a.o, b.o))
+      .filter(({ o }) => !seen.has(merchantPath.get(o)) && seen.add(merchantPath.get(o)))
+      .slice(0, SIMILAR);
+  }
+
+  const logo = SHOW_IMAGES && safeUrl(m.logo) ? `<img class="mlogo" src="${esc(safeUrl(m.logo))}" alt="${esc(name)} logo" width="54" height="54" loading="lazy" decoding="async" onerror="this.remove()">` : "";
+  const body = `  <h1>Does ${esc(name)} Accept Koko Payment?</h1>
+  <p class="lede">${logo}Yes — ${esc(name)} is listed as accepting Koko ${esc(listPhrase(channelText))}, according to Koko's merchant list on ${esc(updated)}.</p>
+  <p class="sub">Check with ${esc(name)} or in the Koko app before you buy: merchants, outlets and discounts change. This page is part of an unofficial directory and isn't run by Koko or ${esc(name)}.</p>
+  <dl class="facts">
+    <dt>Pay with Koko</dt><dd>${esc([online && "Online", inStore && `In-store (${plural(n, "outlet")})`, onSocial && "Social media"].filter(Boolean).join(", "))}</dd>
+    ${site ? `<dt>Website</dt><dd>${extLink(site, shortUrl(site))}</dd>` : ""}
+    ${social ? `<dt>Social</dt><dd>${extLink(social, shortUrl(social))}</dd>` : ""}
+    ${discount}
+    ${types.length ? `<dt>Store type</dt><dd>${types.map((t) => `<a href="${prefix}${t.path}">${esc(t.label)}</a>`).join(", ")}</dd>` : ""}
+    ${cityHubsHere.length ? `<dt>Locations</dt><dd>${cityHubsHere.map((h) => `<a href="${prefix}${h.path}">Koko shops in ${esc(h.name)}</a>`).join(", ")}</dd>` : ""}
+  </dl>
+  ${n ? `<h2>${esc(name)} ${inStore ? "outlets that accept Koko" : "locations listed with Koko"} (${num(n)})</h2>
+  ${outletHtml}` : ""}
+  ${similar.length ? `<h2>Similar shops nearby that accept Koko</h2>
+  <ul class="outlet-list">
+    ${similar.map(({ o, shared }) => `<li>${merchantName(o, prefix)} <span class="unit">${esc(shared[0].label)}, ${esc(main.name)}</span></li>`).join("\n    ")}
+  </ul>` : ""}
+  <p>Koko splits a purchase into 3 instalments: <a href="${prefix}how-koko-works/">see how Koko payment works</a>. <a href="${prefix}">Search all Koko shops</a>.</p>`;
+
+  const parent = main?.hub || types[0];
+  const crumbs = parent ? [[parent.kind === "tag" ? parent.label : parent.name, parent.path], [name, path]] : [[name, path]];
+  return page({ title, description, path, crumbs, body });
 }
 
 // ---------- guide ----------
@@ -715,7 +892,7 @@ function logoTile(m) {
 function homeCard(m) {
   const chips = m.tags.slice(0, 3).map((t) => `<span class="chip">${esc(t)}</span>`).join("") + (m.tags.length > 3 ? `<span class="chip">+${m.tags.length - 3}</span>` : "");
   const badge = isActive(m) ? `<span class="badge">${esc(m.discount)}</span>` : "";
-  return `<article class="card"><div class="top">${logoTile(m)}<div><div class="name">${esc(m.name)}</div>${badge}</div></div><div class="ch">${chans(m).map((c) => `<span class="pill">${c}</span>`).join("")}</div><div class="chips">${chips}</div></article>`;
+  return `<article class="card"><div class="top">${logoTile(m)}<div><div class="name">${merchantName(m, "")}</div>${badge}</div></div><div class="ch">${chans(m).map((c) => `<span class="pill">${c}</span>`).join("")}</div><div class="chips">${chips}</div></article>`;
 }
 
 async function buildHome() {
@@ -766,7 +943,7 @@ ${jsonLd({ "@context": "https://schema.org", "@type": "WebSite", name: SITE_NAME
 }
 
 // ---------- write everything ----------
-for (const dir of ["stores", "locations", "how-koko-works"]) await rm(dir, { recursive: true, force: true });
+for (const dir of ["stores", "locations", "merchant", "how-koko-works"]) await rm(dir, { recursive: true, force: true });
 
 async function writePage(path, html) {
   await mkdir(path, { recursive: true });
@@ -776,20 +953,36 @@ for (const hub of tagHubs) await writePage(hub.path, tagPage(hub));
 for (const hub of cityHubs) await writePage(hub.path, cityPage(hub));
 for (const hub of mallHubs) await writePage(hub.path, mallPage(hub));
 for (const hub of cityCatHubs) await writePage(hub.path, cityCatPage(hub));
+for (const m of published) await writePage(merchantPath.get(m), merchantPage(m));
 await writePage("how-koko-works/", guidePage());
 await buildHome();
+await writeFile(SLUGS_FILE, `{\n${Object.keys(slugs).map(Number).sort((a, b) => a - b).map((id) => `  "${id}": ${JSON.stringify(slugs[id])}`).join(",\n")}\n}\n`);
 
-const urls = [
+// sitemap.xml is an index (it's the URL already submitted to Search Console), so indexing
+// can be tracked per page type.
+const hubUrls = [
   ["", lastmod],
   ["how-koko-works/", GUIDE_CHECKED],
   ...[...tagHubs, ...cityHubs, ...mallHubs, ...cityCatHubs].map((h) => [h.path, lastmod]),
 ];
-await writeFile("sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>
+const merchantUrls = published.map((m) => [merchantPath.get(m), lastmod]).sort((a, b) => a[0].localeCompare(b[0]));
+const urlset = (urls) => `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${urls.map(([p, d]) => `  <url><loc>${esc(`${BASE_URL}/${p}`)}</loc><lastmod>${d}</lastmod></url>`).join("\n")}
 </urlset>
+`;
+await writeFile("sitemap-hubs.xml", urlset(hubUrls));
+await writeFile("sitemap-merchants.xml", urlset(merchantUrls));
+await writeFile("sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${["sitemap-hubs.xml", "sitemap-merchants.xml"].map((f) => `  <sitemap><loc>${BASE_URL}/${f}</loc><lastmod>${lastmod}</lastmod></sitemap>`).join("\n")}
+</sitemapindex>
 `);
 
-if (process.env.VERBOSE) console.log(`City x category decisions:\n  ${cityCatLog.join("\n  ")}`);
+if (process.env.VERBOSE) {
+  console.log(`City x category decisions:\n  ${cityCatLog.join("\n  ")}`);
+  console.log(`Curated towns (merchants with an outlet there):\n  ${Object.keys(TOWNS).map((k) => `${TOWNS[k][0]} ${ALL.filter((m) => m.locations.some((l) => PLACE.get(l) === k)).length}${cityByKey.has(k) ? " (page)" : ""}`).join(", ")}`);
+}
+console.log(`Merchant pages:\n  ${tierLog.join("\n  ")}\n  ${num(published.length)} merchant pages published`);
 for (const w of lengthWarnings) console.warn(`warning: ${w}`);
-console.log(`Built ${tagHubs.length} product hubs, ${cityHubs.length} city hubs, ${mallHubs.length} mall pages, ${cityCatHubs.length} city x category pages, 1 guide, ${urls.length} sitemap URLs`);
+console.log(`Built ${tagHubs.length} product hubs, ${cityHubs.length} city hubs, ${mallHubs.length} mall pages, ${cityCatHubs.length} city x category pages, ${published.length} merchant pages, 1 guide; sitemaps: ${hubUrls.length} hub + ${merchantUrls.length} merchant URLs`);
