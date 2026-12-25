@@ -34,7 +34,7 @@ const PLAY_STORE = "https://play.google.com/store/apps/details?id=com.sl.koko.bn
 // instore, ecommerce, shoplocal, arrivals, deals, featured_stores, alldeals) and
 // "shoes", which would duplicate the footwear hub.
 const TAGS = {
-  fashion: ["fashion", "Fashion Stores"],
+  fashion: ["fashion", "Clothing & Fashion Stores"], // people search "clothing shops/stores", not "fashion"
   electronics: ["electronics", "Electronics Stores"],
   women: ["for-women", "Stores for Women"],
   lifestyle: ["lifestyle", "Lifestyle Stores"],
@@ -468,7 +468,7 @@ ${body}
 
 // ---------- hub pages ----------
 // A merchant's name, linked to its page when it has one.
-const merchantName = (m, prefix) => (merchantPath.has(m) ? `<a href="${prefix}${merchantPath.get(m)}">${esc(m.name)}</a>` : esc(m.name));
+const merchantName = (m, prefix) => (merchantPath.has(m) ? `<a href="${prefix}${merchantPath.get(m)}">${esc(displayName(m.name))}</a>` : esc(displayName(m.name)));
 
 function merchantRow(m, hub) {
   const badge = isActive(m)
@@ -509,27 +509,124 @@ const topTypes = (ms, min = 1) => tagHubs
   .filter((g) => g.ms.length >= min)
   .sort((a, b) => b.ms.length - a.ms.length || a.t.label.localeCompare(b.t.label));
 
+// Extra sections for the hubs that already earn clicks (Search Console, Dec 2026).
+// Tyre brands are only named where a merchant's own name shows them.
+const TYRE_BRANDS = /\b(dsi|mrf|ceat|bridgestone|michelin|yokohama|dunlop|apollo|maxxis|kumho|hankook|continental|goodyear|pirelli|toyo|falken|linglong|giti)\b/gi;
+const BIKE_SHOP = /\b(bikes?|motor ?bikes?|motorcycles?|scooters?)\b/i;
+// Hotel areas, matched on the outlet's branch and address with road names removed (so
+// "Puttalam - Colombo Rd, Negombo" is Negombo). Checked in order; Colombo last.
+const HOTEL_AREAS = [
+  ["Negombo and the west coast", /negombo|negambo|marawila|waikkal|uswetakeiyawa|wilpattu|chilaw|kalpitiya|puttalam/],
+  ["Kalutara, Bentota and the south coast", /wadduwa|kalutara|beruwala|bentota|ahungalla|ambalangoda|hikkaduwa|galle|unawatuna|thalpe|ahangama|weligama|mirissa|matara|dikwella|tangalle|hambantota|tissamaharama|yala|kataragama/],
+  ["Kandy and the hill country", /kandy|kundasale|wattegama|nuwara eliya|nuwera eliya|hatton|\bella\b|bandarawela|badulla|haputale|beragala|deniyaya|knuckles/],
+  ["Cultural Triangle", /sigiriya|dambulla|habarana|kandalama|anuradhapura|polonnaruwa|minneriya/],
+  ["East coast", /pasikuda|pasikudah|passikudah|kalkudah|trincomalee|batticaloa|arugam/],
+  ["Colombo", /\bcolombo\b|\bcol \d|\b00[1-9]00\b/],
+];
+const hotelArea = (l) => {
+  const text = `${l.branch || ""} ${l.address || ""} ${l.outlet || ""}`.toLowerCase().replace(ROADS, " ");
+  return HOTEL_AREAS.find(([, re]) => re.test(text))?.[0] || "Other areas";
+};
+
+// Outlets of a hub's members grouped by an area function, biggest area first.
+function outletsByArea(members, areaOf) {
+  const areas = new Map();
+  for (const m of members) {
+    const outlets = outletsWhere(m, () => true);
+    if (!outlets.length) { const k = "No outlet listed"; areas.set(k, [...(areas.get(k) || []), { m, l: null }]); continue; }
+    for (const l of outlets) { const k = areaOf(l); areas.set(k, [...(areas.get(k) || []), { m, l }]); }
+  }
+  return [...areas.entries()].sort((x, y) => (x[0] === "No outlet listed") - (y[0] === "No outlet listed") || (x[0] === "Other areas") - (y[0] === "Other areas") || y[1].length - x[1].length || x[0].localeCompare(y[0]));
+}
+const outletLine = (prefix, m, l, extra = "") => {
+  const map = l && safeUrl(l.map);
+  return `<li>${merchantName(m, prefix)}${l ? `: ${esc(l.address || l.outlet || l.branch || "")}` : ""}${map ? ` ${extLink(map, "Map")}` : ""}${extra}</li>`;
+};
+
+function tyreSections(hub, prefix) {
+  const byCity = outletsByArea(hub.members, (l) => (PLACE.get(l) ? placeName(PLACE.get(l)) : "Other areas"));
+  const cityLink = (name) => { const h = cityHubs.find((c) => c.name === name); return h ? `<a href="${prefix}${h.path}">${esc(name)}</a>` : esc(name); };
+  const brands = new Map();
+  for (const m of hub.members) for (const b of m.name.matchAll(TYRE_BRANDS)) brands.set(b[1].toUpperCase(), [...(brands.get(b[1].toUpperCase()) || []), m]);
+  const bikes = ALL.filter((m) => m.tags.includes("automotive") && BIKE_SHOP.test(m.name) && listable(m)).sort(byName);
+  return `<h2 id="by-city">Tyre shops near you, by city</h2>
+  ${byCity.map(([area, rows]) => `<h3>${area === "Other areas" || area === "No outlet listed" ? esc(area) : cityLink(area)} <span class="unit">${plural(rows.length, area === "No outlet listed" ? "shop" : "outlet")}</span></h3>
+  <ul class="outlet-list">
+    ${rows.map(({ m, l }) => outletLine(prefix, m, l)).join("\n    ")}
+  </ul>`).join("\n  ")}
+  ${brands.size ? `<h2>Tyre brands</h2>
+  <p>Brands named in the merchant list: ${listPhrase([...brands].map(([brand, ms]) => `${esc(brand)} (${listPhrase(ms.map((m) => merchantName(m, prefix)))})`))}. The other shops don't say which brands they sell, so ask before you go.</p>` : ""}
+  ${bikes.length ? `<h2 id="bike-tyres">Bike tyres</h2>
+  <p>Koko's merchant list doesn't say which tyre shops fit motorbike or bicycle tyres, so call ahead. These automotive shops that accept Koko have "bike" or "motorcycle" in their name:</p>
+  <ul class="outlet-list">
+    ${bikes.map((m) => { const where = [...new Set(outletsWhere(m, () => true).map((l) => PLACE.get(l)).filter(Boolean))].map(placeName); return `<li>${merchantName(m, prefix)}${where.length ? ` <span class="unit">${esc(where.join(", "))}</span>` : ""}</li>`; }).join("\n    ")}
+  </ul>` : ""}`;
+}
+
+function hotelSections(hub, prefix) {
+  const areas = outletsByArea(hub.members, hotelArea);
+  const booking = (m) => { const site = safeUrl(m.siteUrl); return site ? ` · Book online: ${extLink(site, shortUrl(site))}` : " · No booking website listed"; };
+  return `<h2 id="by-area">Hotels that accept Koko, by area</h2>
+  ${areas.map(([area, rows]) => `<h3>${esc(area)} <span class="unit">${plural(rows.length, "hotel")}</span></h3>
+  <ul class="outlet-list">
+    ${rows.map(({ m, l }) => outletLine(prefix, m, l, booking(m))).join("\n    ")}
+  </ul>`).join("\n  ")}`;
+}
+const HUB_EXTRAS = { "tyre-shops": tyreSections, hotels: hotelSections };
+
 function tagPage(hub) {
   const n = hub.members.length;
   const { online, offline, social, active } = countsOf(hub.members);
   const list = ranked(hub.members).slice(0, MAX_LIST);
   const prefix = prefixFor(hub.path);
   const phrase = hub.label.toLowerCase();
-
-  // Search Console and Keyword Planner show people search "koko payment ... shops" more than "koko pay".
-  const h1 = `${hub.label} That Accept Koko Payment in Sri Lanka`;
-  const title = `Koko Payment ${hub.label} in Sri Lanka (${num(n)})`;
-  const description = `${num(n)} ${phrase} in Sri Lanka that accept Koko payment: ${num(online)} online, ${num(offline)} in-store. Unofficial directory, updated ${updated}.`;
-
   const relTags = related(hub, tagHubs, 6);
   const relCities = related(hub, cityHubs, 6);
   const relLinks = (rel) => chipLinks(prefix, rel.map((r) => [r.hub.path, r.hub.kind === "tag" ? r.hub.label : r.hub.name, r.n]));
-  const intro = `The directory lists ${plural(n, "merchant")} under ${esc(phrase)} that accept Koko: ${num(online)} sell online, ${num(offline)} have in-store outlets and ${num(social)} sell through social media.${relCities.length ? ` Many have outlets in ${esc(relCities.slice(0, 3).map((r) => r.hub.name).join(", "))}.` : ""}`;
+  const topCities = relCities.slice(0, 3).map((r) => r.hub.name);
+
+  // Search Console, Keyword Planner and Google Trends: "koko payment" beats "koko pay", so it leads.
+  let h1 = `${hub.label} That Accept Koko Payment in Sri Lanka`;
+  let title = `Koko Payment ${hub.label} in Sri Lanka (${num(n)})`;
+  let description = `${num(n)} ${phrase} in Sri Lanka that accept Koko payment: ${num(online)} online, ${num(offline)} in-store. Unofficial directory, updated ${updated}.`;
+  let intro = `The directory lists ${plural(n, "merchant")} under ${esc(phrase)} that accept Koko: ${num(online)} sell online, ${num(offline)} have in-store outlets and ${num(social)} sell through social media.${topCities.length ? ` Many have outlets in ${esc(topCities.join(", "))}.` : ""}`;
+  if (hub.slug === "tyre-shops") {
+    description = fit([
+      `${num(n)} tyre shops in Sri Lanka that accept Koko payment, by city with addresses and map links${topCities.length ? `: ${listPhrase(topCities)}` : ""}. Unofficial, updated ${updated}.`,
+      `${num(n)} tyre shops in Sri Lanka that accept Koko payment, by city with addresses and map links. Unofficial, updated ${updated}.`,
+    ], MAX_DESCRIPTION);
+    intro = `Yes — ${num(n)} tyre shops in Sri Lanka accept Koko payment. Find the one nearest you below, by city, with the address and a map link for each outlet. ${num(online)} also sell online.`;
+  }
+  if (hub.slug === "hotels") {
+    const bookable = hub.members.filter(hasSite).length;
+    h1 = "Hotels That Accept Koko Payment in Sri Lanka";
+    title = fit([`Hotels That Accept Koko Payment in Sri Lanka (${num(n)})`, `Koko Payment Hotels in Sri Lanka (${num(n)})`]);
+    description = fit([
+      `Koko Pay hotels in Sri Lanka: ${num(n)} hotels and resorts that accept Koko payment, by area, with booking links where listed. Unofficial, updated ${updated}.`,
+      `Koko Pay hotels: ${num(n)} hotels and resorts in Sri Lanka that accept Koko payment, by area, with booking links. Unofficial, updated ${updated}.`,
+      `${num(n)} hotels in Sri Lanka that accept Koko payment, by area. Unofficial, updated ${updated}.`,
+    ], MAX_DESCRIPTION);
+    intro = `Yes, you can pay for these hotels with Koko: ${num(n)} hotels and resorts across Sri Lanka accept Koko payment, and ${num(bookable)} list a website where you can book online. They're grouped by area below.`;
+  }
+
+  // "Near me" searches: the city pages for this store type are the answer.
+  const local = cityCatHubs.filter((h) => h.cat === hub).sort((a, b) => b.members.length - a.members.length || a.city.name.localeCompare(b.city.name));
+  const localGroups = local.slice(0, 2).map((h) => `<section class="group">
+    <h3>${esc(hub.label)} in ${esc(h.city.name)} <span>${num(h.members.length)}</span></h3>
+    <p>${listPhrase(ranked(h.members).slice(0, GROUP_NAMES).map((m) => merchantName(m, prefix)))} and more. <a href="${prefix}${h.path}">See all ${num(h.members.length)} ${esc(phrase)} in ${esc(h.city.name)}</a></p>
+  </section>`);
+  const extras = HUB_EXTRAS[hub.slug]?.(hub, prefix) || "";
 
   const body = `  <h1>${esc(h1)}</h1>
   <p class="lede">${intro}</p>
   ${updatedLine(prefix, active)}
   <p><a class="cta" href="${prefix}${hub.filter}">${!hub.tag ? `Search the full directory for "${esc(decodeURIComponent(hub.filter.slice(3)))}"` : `Search and filter all ${esc(phrase)}`}</a></p>
+  ${local.length ? `<h2>Find ${esc(phrase)} near you</h2>
+  <div class="groups">
+  ${localGroups.join("\n  ")}
+  </div>
+  ${local.length > 2 ? chipLinks(prefix, local.slice(2).map((h) => [h.path, `${hub.label} in ${h.city.name}`, h.members.length])) : ""}` : ""}
+  ${extras}
   <h2>${listHeading(list.length, n)}</h2>
   ${memberList(hub, list)}
   ${relTags.length ? `<h2>Related store types</h2>
@@ -565,6 +662,9 @@ function mallOutletList(hub, prefix) {
     }).join("\n    ")}
   </ul>`;
 }
+
+// Colombo's numbered postal areas and their best-known names.
+const COLOMBO_AREAS = { 1: "Fort", 2: "Slave Island", 3: "Kollupitiya", 4: "Bambalapitiya", 5: "Havelock Town", 6: "Wellawatte", 7: "Cinnamon Gardens", 8: "Borella", 9: "Dematagoda", 10: "Maradana", 11: "Pettah", 12: "Hulftsdorp", 13: "Kotahena", 14: "Grandpass", 15: "Mattakkuliya" };
 
 function cityPage(hub) {
   const n = hub.members.length;
@@ -623,19 +723,38 @@ function cityPage(hub) {
   </ul>`;
   }
 
+  // "koko colombo 3": an index of the numbered areas, linking the ones with a page.
+  let areaSection = "";
+  if (hub.key === "colombo") {
+    const areas = Object.entries(COLOMBO_AREAS).map(([no, area]) => {
+      const key = `colombo ${no.padStart(2, "0")}`;
+      const count = cityByKey.get(key)?.members.length ?? ALL.filter((m) => m.locations.some((l) => PLACE.get(l) === key)).length;
+      return { key, label: `Colombo ${no.padStart(2, "0")} (${area})`, count, page: cityByKey.get(key) };
+    }).filter((x) => x.count);
+    areaSection = `<h2 id="areas">Colombo 1–15 areas</h2>
+  <ul class="near">
+    ${areas.map((x) => `<li>${x.page ? `<a href="${prefix}${x.page.path}">${esc(x.label)}</a>` : esc(x.label)} (${plural(x.count, "shop")})</li>`).join("\n    ")}
+  </ul>`;
+  }
+  const parentLink = isColomboArea(hub.key) && cityByKey.get("colombo")
+    ? `<p>${esc(hub.name)}${COLOMBO_AREAS[+hub.key.slice(-2)] ? ` (${esc(COLOMBO_AREAS[+hub.key.slice(-2)])})` : ""} is one of Colombo's numbered areas. See also: <a href="${prefix}${cityByKey.get("colombo").path}">all Koko shops in Colombo</a> · <a href="${prefix}${cityByKey.get("colombo").path}#areas">other Colombo areas</a></p>`
+    : "";
+
   const subPages = cityCatsOf(hub);
   const relCities = related(hub, cityHubs, 6);
   const body = `  <h1>${esc(h1)}</h1>
   <p class="lede">${intro}</p>
   ${updatedLine(prefix, active)}
   <p><a class="cta" href="${prefix}${hub.filter}">Search and filter all shops in ${esc(hub.name)}</a></p>
+  ${parentLink}
   ${groups.length ? `<h2>Koko shops in ${esc(hub.name)} by type</h2>
   <div class="groups">
   ${groups.join("\n  ")}
   </div>` : ""}
   ${mallSection}
+  ${areaSection}
   ${nearSection}
-  <h2>${listHeading(list.length, n)}</h2>
+  <h2>Koko shops near you in ${esc(hub.name)}: ${listHeading(list.length, n).replace(/^All/, "all")}</h2>
   ${memberList(hub, list)}
   ${subPages.length ? `<h2>Shop by type in ${esc(hub.name)}</h2>
   ${chipLinks(prefix, subPages.map((h) => [h.path, h.label, h.members.length]))}` : ""}
@@ -653,7 +772,7 @@ function cityCatPage(hub) {
   const prefix = prefixFor(hub.path);
   const lower = cat.label.toLowerCase();
 
-  const h1 = `${cat.label} in ${city.name} That Accept Koko`;
+  const h1 = `${cat.label} in ${city.name} That Accept Koko Payment`;
   const title = fit([`Koko Payment ${cat.label} in ${city.name} (${num(n)})`, `${cat.label} in ${city.name} (${num(n)}) – Koko`, `${cat.label} in ${city.name} (${num(n)})`]);
   const description = fit([
     `${num(n)} ${lower} in ${city.name} that accept Koko payment, with the address and a map link for each outlet. Unofficial directory, updated ${updated}.`,
@@ -688,8 +807,8 @@ function mallPage(hub) {
   const types = topTypes(hub.members);
 
   // Search Console: "kandy city centre directory", "kandy shopping complex".
-  const h1 = `${hub.display} Shops That Accept Koko`;
-  const title = fit([`${hub.display} Shops That Accept Koko (${num(n)})`, `${mall.name} Shops That Accept Koko (${num(n)})`, `${mall.name} Koko Shops (${num(n)})`]);
+  const h1 = `${hub.display} Shops That Accept Koko Payment`;
+  const title = fit([`${hub.display} Shops That Accept Koko Payment (${num(n)})`, `${mall.name} Shops That Accept Koko Payment (${num(n)})`, `${hub.display} Shops That Accept Koko (${num(n)})`, `${mall.name} Shops That Accept Koko (${num(n)})`, `${mall.name} Koko Shops (${num(n)})`]);
   const description = fit([
     `${mall.name} directory: ${num(n)} shops in ${mall.short || mall.name} that accept Koko Pay, with floor or unit and map links. Unofficial, updated ${updated}.`,
     `${mall.name} directory: ${num(n)} shops that accept Koko Pay, with units and maps. Unofficial, updated ${updated}.`,
@@ -702,7 +821,7 @@ function mallPage(hub) {
   <p class="lede">${intro}</p>
   ${updatedLine(prefix, active)}
   <p>See also: <a href="${prefix}${city.path}">all Koko shops in ${esc(city.name)}</a></p>
-  <h2>Shops in ${esc(mall.short || mall.name)} that accept Koko</h2>
+  <h2>Shops in ${esc(mall.short || mall.name)} that accept Koko payment</h2>
   ${mallOutletList(hub, prefix)}
   ${otherMalls.length ? `<h2>Other malls in ${esc(city.name)}</h2>
   ${chipLinks(prefix, otherMalls.map((h) => [h.path, h.display, h.members.length]))}` : ""}
@@ -928,6 +1047,8 @@ ${jsonLd({ "@context": "https://schema.org", "@type": "WebSite", name: SITE_NAME
   </section>
   <section class="prose home-faq" aria-label="Frequently asked questions">
     <h2>Koko Pay shops: frequently asked questions</h2>
+    <h3>What is Koko Pay?</h3>
+    <p>Koko, also called Koko Pay or Koko payment, is a buy now, pay later service in Sri Lanka. It splits a purchase into 3 instalments over 60 days at 0% interest, according to Koko, and works online and in participating stores. <a href="how-koko-works/">How Koko payment works: limits, fees and instalments</a>.</p>
     <h3>Which shops accept Koko payment in Sri Lanka?</h3>
     <p>As of ${esc(updated)}, this directory lists ${num(n)} merchants that accept Koko: ${num(offline)} with in-store outlets, ${num(online)} that sell online and ${num(social)} that sell through social media. The biggest groups are ${esc(listPhrase(tagHubs.slice(0, 4).map((h) => `${h.label.toLowerCase()} (${num(h.members.length)})`)))}. Use the search box or the store types and locations above to narrow it down.</p>
     <h3>Which cities have the most shops that accept Koko?</h3>
