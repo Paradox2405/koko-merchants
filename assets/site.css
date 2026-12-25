@@ -82,3 +82,4 @@ a{color:var(--accent)}h2{margin:0}h3{margin:18px 0 8px;font-size:1rem}
 .outlet-list,.near{padding-left:18px;font-size:.92rem;max-width:75ch}.outlet-list li,.near li{margin:3px 0}.unit{color:var(--mute);font-size:.85rem}
 .facts{max-width:75ch}.facts dd{overflow-wrap:anywhere}.mlogo{float:right;width:54px;height:54px;object-fit:contain;border-radius:12px;margin:0 0 8px 12px;background:var(--card)}
 .card .name a{color:inherit;text-decoration:none}
+.toc{font-size:.85rem;margin:10px 0 0;color:var(--mute)}

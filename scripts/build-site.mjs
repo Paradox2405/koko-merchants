@@ -942,6 +942,9 @@ function merchantPage(m) {
 }
 
 // ---------- guide ----------
+// Every fact here is from Koko's website and terms as checked on GUIDE_CHECKED. Don't add
+// limits, fees, interest or contact details without checking paykoko.com and updating it.
+// H2s follow the questions people search (Search Console, Dec 2026).
 function guidePage() {
   const path = "how-koko-works/";
   const prefix = "../";
@@ -950,40 +953,57 @@ function guidePage() {
   const body = `  <h1>How Koko Payment Works in Sri Lanka</h1>
   <p class="lede">Koko, also called Koko Pay or Koko payment, is a buy now, pay later service in Sri Lanka. It lets you split a purchase into 3 equal instalments over 60 days at 0% interest, online and in participating stores.</p>
   <p class="sub">This is an independent, unofficial guide based on <a href="${OFFICIAL_SITE}" rel="noopener">Koko's website</a> and terms, last checked on ${esc(fmtDate(GUIDE_CHECKED))}. Terms can change, so check the Koko app or website for the current version.</p>
+  <nav class="toc" aria-label="On this page">
+    <a href="#how-it-works">How it works</a> · <a href="#first-payment">First payment</a> · <a href="#interest">Interest and fees</a> · <a href="#limit">Spending limit</a> · <a href="#late">Paying late</a> · <a href="#refunds">Refunds</a> · <a href="#merchants">For shops</a> · <a href="#contact">Contact</a>
+  </nav>
 
-  <h2>How to pay with Koko</h2>
+  <h2 id="how-it-works">How does Koko payment work?</h2>
   <ol>
     <li>Download the Koko app (<a href="${APP_STORE}" rel="noopener">App Store</a> or <a href="${PLAY_STORE}" rel="noopener">Google Play</a>).</li>
     <li><strong>Online:</strong> choose Koko as your payment method at checkout.</li>
     <li><strong>In-store:</strong> scan the merchant's QR code with the Koko app and tap to pay.</li>
     <li>Pay the first of 3 instalments at purchase, then the rest over 60 days.</li>
   </ol>
-  <p>For example, a Rs. 9,000 purchase would split into 3 payments of Rs. 3,000 at 0% interest.</p>
 
-  <h2>Koko Pay FAQ</h2>
-  <h3>Does Koko charge interest or fees?</h3>
-  <p>Koko advertises 0% interest and says there are "no admin fees, mark-ups or hidden charges". A fee can apply if you reschedule too often, as described below.</p>
-  <h3>What happens if I can't pay on time?</h3>
-  <p>Koko says each customer gets 2 free reschedules a year, and each one after that costs a flat Rs. 500, paid when you reschedule. A reschedule extends a payment by up to two weeks. You request it in the app, before the instalment's due date.</p>
-  <h3>Can I use a debit card?</h3>
-  <p>Yes. Koko says you can use a debit or credit card.</p>
-  <h3>What is the Koko spending limit?</h3>
+  <h2 id="first-payment">How much is the first Koko payment?</h2>
+  <p>The first payment is the first of 3 equal instalments, so it's a third of the price, paid when you buy. For example, a Rs. 9,000 purchase would split into 3 payments of Rs. 3,000 at 0% interest: one at checkout and two more over the next 60 days.</p>
+
+  <h2 id="interest">Does Koko charge interest or fees?</h2>
+  <p>Koko advertises 0% interest and says there are "no admin fees, mark-ups or hidden charges". A fee can apply if you reschedule too often, as described under <a href="#late">paying late</a>.</p>
+
+  <h2 id="limit">What is the Koko spending limit?</h2>
   <p>Koko doesn't publish a fixed spending limit. It evaluates each purchase instead. It says new customers have tighter limits, and that a longer history of successful repayments makes higher spending more likely.</p>
-  <h3>How do refunds work?</h3>
+
+  <h2 id="late">What happens if I can't pay on time?</h2>
+  <p>Koko says each customer gets 2 free reschedules a year, and each one after that costs a flat Rs. 500, paid when you reschedule. A reschedule extends a payment by up to two weeks. You request it in the app, before the instalment's due date. For anything else about missed payments, check the Koko app or <a href="${OFFICIAL_SITE}terms" rel="noopener">Koko's terms</a>.</p>
+
+  <h2 id="cards">Can I use a debit card with Koko?</h2>
+  <p>Yes. Koko says you can use a debit or credit card.</p>
+
+  <h2 id="refunds">How do Koko refunds work?</h2>
   <p>Once the merchant starts a refund, Koko returns the money to the card you paid with. Koko says it takes 3 to 5 working days to reach your account.</p>
-  <h3>How do I contact Koko?</h3>
-  <p>This directory isn't run by Koko and can't help with your account, payments or limits. For support, use the help options in the Koko app or go to <a href="${OFFICIAL_SITE}" rel="noopener">Koko's website</a>.</p>
-  <h3>Who can use Koko?</h3>
+
+  <h2 id="who">Who can use Koko?</h2>
   <p>Koko's terms require you to be at least 18 years old. See <a href="${OFFICIAL_SITE}terms" rel="noopener">the full terms</a> for the other requirements.</p>
 
-  <h2>Where can I use Koko?</h2>
+  <h2 id="merchants">How can a shop start accepting Koko?</h2>
+  <p>This directory only lists shops that already accept Koko and can't sign up merchants. If you run a business, contact Koko through <a href="${OFFICIAL_SITE}" rel="noopener">its website</a>.</p>
+
+  <h2 id="contact">How do I contact Koko?</h2>
+  <p>This directory isn't run by Koko and can't help with your account, payments or limits. For support, use the help options in the Koko app or go to <a href="${OFFICIAL_SITE}" rel="noopener">Koko's website</a>.</p>
+
+  <h2 id="where">Where can I use Koko?</h2>
   <p>This directory lists ${plural(ALL.length, "merchant")} that accept Koko, as of ${esc(updated)}. <a href="${prefix}">Search all Koko shops</a>, or start with one of these:</p>
   <div class="hub-links">
     ${links}
   </div>`;
   return page({
-    title: "What Is Koko Payment? How Koko Pay Works in Sri Lanka",
-    description: "What is Koko payment in Sri Lanka? Unofficial guide to Koko Pay: 3 interest-free instalments over 60 days, spending limits, rescheduling fees and refunds.",
+    // "how koko payment works", "what is koko payment in sri lanka", "koko first payment limit".
+    title: fit(["How Koko Payment Works in Sri Lanka: Limits, Fees & Instalments", "How Koko Payment Works in Sri Lanka: Limits & Fees"]),
+    description: fit([
+      "What is Koko payment in Sri Lanka? Unofficial guide to how Koko Pay works: 3 interest-free instalments, the first payment, limits, fees and refunds.",
+      "How Koko payment works in Sri Lanka: 3 interest-free instalments over 60 days, the first payment, limits, fees and refunds. Unofficial guide.",
+    ], MAX_DESCRIPTION),
     path,
     crumbs: [["How Koko works", path]],
     body,
